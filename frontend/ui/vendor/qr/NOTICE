@@ -1,0 +1,3 @@
+QR Code for JavaScript, copyright (c) 2009 Kazuhiko Arase, MIT.
+Source vendored from qrcode-terminal. Its Apache 2.0 license is retained in
+UPSTREAM-LICENSE. Local changes add .cjs extensions to the CommonJS files.

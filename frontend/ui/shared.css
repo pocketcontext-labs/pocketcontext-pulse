@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light;
+  --paper: #f7f7f2;
+  --ink: #19231a;
+  --muted: #59645b;
+  --green: #205438;
+  --mint: #c9ef9c;
+  --border: #dde1d7;
+  --white: #fff;
+  --danger: #9c3224;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --font: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 16px/1.5 var(--font);
+  color: var(--ink);
+  background: var(--paper);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, input, select, textarea { font: inherit; }
+button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button:enabled { cursor: pointer; }
+a { color: var(--green); }
+p, h1, h2, h3 { margin-top: 0; }
+h1, h2, h3 { line-height: 1.14; letter-spacing: -.035em; }
+svg { display: block; }
+
+:focus-visible { outline: 3px solid #347a49; outline-offset: 3px; }
+
+.button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 8px;
+  padding: 9px 16px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--green);
+  color: var(--white);
+  font-weight: 650;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover { filter: brightness(.94); }
+.button--primary { background: var(--green); color: var(--white); }
+.button--secondary { background: var(--white); border-color: var(--border); color: var(--ink); }
+.button--quiet { background: transparent; color: var(--green); }
+.button:disabled, button:disabled { cursor: default; opacity: .57; }
+.card { background: var(--white); border: 1px solid var(--border); border-radius: var(--radius); }
+.eyebrow {
+  color: var(--green);
+  font-size: .73rem;
+  font-weight: 750;
+  letter-spacing: .095em;
+  text-transform: uppercase;
+}
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--mint);
+  background: var(--green);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

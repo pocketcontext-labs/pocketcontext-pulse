@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPulseServer } from './runtime.mjs';
+
+const { chromium } = await import(process.env.PULSE_PLAYWRIGHT_MODULE ?? 'playwright');
+const directory = await mkdtemp(join(tmpdir(), 'pulse-browser-'));
+const hostKey = 'browser-smoke-host-key';
+const app = await createPulseServer({ dbPath: join(directory, 'pulse.sqlite'), hostKey });
+const origin = app.server;
+const browsers = [];
+const pageErrors = [];
+
+async function newBrowserSession(viewport) {
+  const browser = await chromium.launch({ executablePath: process.env.PULSE_CHROMIUM_EXECUTABLE });
+  browsers.push(browser);
+  return browser.newContext({ viewport });
+}
+
+async function pageFrom(context, target) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(14_000);
+  page.on('pageerror', failure => pageErrors.push(failure.message));
+  await page.goto(new URL(target, origin).href);
+  return page;
+}
+
+try {
+  const organizer = await newBrowserSession({ width: 1440, height: 900 });
+  const guest = await newBrowserSession({ width: 320, height: 720 });
+  const moderatorSession = await newBrowserSession({ width: 1000, height: 850 });
+  let host = await pageFrom(organizer, '/');
+  await host.getByLabel('Host access key').fill(hostKey);
+  await host.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await host.getByRole('button', { name: 'New event' }).click();
+  await host.getByLabel('Event name').fill('December all-hands');
+  await host.getByLabel('Poll question').fill('What should we focus on next?');
+  await host.getByLabel('Choice 1').fill('Product quality');
+  await host.getByLabel('Choice 2').fill('Faster delivery');
+  await host.getByRole('dialog').getByRole('button', { name: 'Create event' }).click();
+  await host.getByRole('heading', { name: 'December all-hands' }).waitFor();
+
+  const presenterLink = await host.getByRole('link', { name: 'Present', exact: true }).getAttribute('href');
+  const moderatorLink = await host.getByRole('link', { name: 'Open moderator view' }).getAttribute('href');
+  const presenter = await pageFrom(organizer, presenterLink);
+  const moderator = await pageFrom(moderatorSession, moderatorLink);
+  const qr = presenter.getByRole('img', { name: /Scan this QR code/ });
+  await qr.waitFor();
+  assert.ok((await qr.locator('path').getAttribute('d')).length > 100);
+  if (process.env.PULSE_QR_TEST_IMAGE) await qr.screenshot({ path: process.env.PULSE_QR_TEST_IMAGE });
+  const joinLink = await presenter.getByRole('link', { name: /Open the event join page/ }).getAttribute('href');
+
+  await host.getByRole('button', { name: 'Open poll' }).click();
+  await host.getByRole('button', { name: 'Close poll' }).waitFor();
+  await host.close();
+
+  let voteAttempts = 0;
+  await guest.route('**/api/events/*/votes', async route => {
+    voteAttempts++;
+    if (voteAttempts > 1) return route.continue();
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    await route.abort();
+  });
+  const attendee = await pageFrom(guest, joinLink);
+  await attendee.getByRole('radio', { name: 'Product quality' }).check();
+  const retriedVote = attendee.waitForResponse(response => response.url().endsWith('/votes') && response.status() === 200);
+  await attendee.getByRole('button', { name: 'Submit vote' }).click();
+  await attendee.getByText('Vote submitted.', { exact: true }).waitFor();
+  await presenter.locator('.aud-total').getByText('1 vote', { exact: true }).waitFor();
+  await retriedVote;
+  assert.equal(voteAttempts, 2);
+  await presenter.reload();
+  await presenter.locator('.aud-total').getByText('1 vote', { exact: true }).waitFor();
+  await attendee.reload();
+  await attendee.getByText('Vote submitted.', { exact: true }).waitFor();
+  assert.equal(await attendee.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+  const question = 'Can we see the roadmap?';
+  await attendee.getByRole('button', { name: /Q&A/ }).click();
+  await attendee.getByLabel('Ask a question').fill(question);
+  await attendee.getByRole('button', { name: 'Send question' }).click();
+  await moderator.getByText(question).waitFor();
+  assert.equal(await presenter.getByText(question).count(), 0);
+  await moderator.getByRole('button', { name: 'Approve', exact: true }).click();
+  await presenter.getByText(question).waitFor();
+
+  host = await pageFrom(organizer, '/');
+  const closeButton = host.getByRole('button', { name: 'Close event', exact: true });
+  if (!await closeButton.isVisible()) {
+    await host.getByRole('button', { name: 'December all-hands', exact: true }).first().click();
+  }
+  await closeButton.click();
+  await host.getByRole('button', { name: 'Close event and finish' }).click();
+  const download = host.getByRole('link', { name: 'Download CSV' });
+  await download.waitFor();
+  const downloaded = host.waitForEvent('download');
+  await download.click();
+  const exportFile = await downloaded;
+  const csv = await readFile(await exportFile.path(), 'utf8');
+  assert.match(csv, /"Product quality",1/);
+  assert.match(csv, /"Faster delivery",0/);
+  assert.deepEqual(pageErrors, []);
+  console.log('Passed Chromium workflow with independent host, attendee and moderator sessions.');
+} finally {
+  await Promise.all(browsers.map(browser => browser.close()));
+  await app.close();
+  await rm(directory, { recursive: true, force: true });
+}
