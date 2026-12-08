@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { Button as SDKButton } from '@ui-sdk/react/button';
+import { Dialog as SDKDialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
+import { Field, FieldLabel } from '@ui-sdk/react/field';
+import { Input } from '@ui-sdk/react/input';
 import { api, eventPath, useLiveSnapshot } from './client.js';
 
 const paths = {
@@ -24,7 +28,7 @@ export function Brand() {
 }
 
 export function Button({ variant = 'light', type = 'button', children, ...props }) {
-  return <button className={`console-button console-button-${variant}`} type={type} {...props}>{children}</button>;
+  return <SDKButton className={`console-button console-button-${variant}`} type={type} {...props}>{children}</SDKButton>;
 }
 
 export function ButtonLink({ variant = 'light', children, ...props }) {
@@ -61,17 +65,21 @@ export function QuestionList({ questions, disabled, onCommand }) {
   </li>)}</ul>;
 }
 
-export function Dialog({ title, children, onDismiss }) {
-  const dialog = useRef(null);
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element.open) element.showModal();
-    return () => { if (element.open) element.close(); };
-  }, []);
-  return <dialog className="console-dialog" ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); onDismiss(); }}>
-    <div className="console-card-header"><h2>{title}</h2><Button variant="quiet" aria-label="Close dialog" onClick={onDismiss}><ConsoleIcon name="close" /></Button></div>
-    {children}
-  </dialog>;
+export function TextField({ label, ...props }) {
+  return <Field className="console-field"><FieldLabel>{label}</FieldLabel><Input {...props} /></Field>;
+}
+
+export function Dialog({ title, children, onDismiss, dismissible = true, initialFocus }) {
+  return <SDKDialog defaultOpen closeOnOutsidePress={false} dismissible={dismissible} onOpenChange={open => { if (!open) onDismiss(); }}>
+    <DialogBackdrop className="console-dialog-backdrop" />
+    <DialogContent className="console-dialog" initialFocus={initialFocus}>
+      <div className="console-card-header">
+        <DialogTitle>{title}</DialogTitle>
+        <DialogClose className="console-button console-button-quiet" aria-label="Close dialog" disabled={!dismissible}><ConsoleIcon name="close" /></DialogClose>
+      </div>
+      {children}
+    </DialogContent>
+  </SDKDialog>;
 }
 
 export function useConsoleEvent({ eventId, role = 'host', token, initialSnapshot }) {

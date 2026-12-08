@@ -1,4 +1,11 @@
+import { ThemeToggle } from './theme.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '@ui-sdk/react/button';
+import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field';
+import { Input } from '@ui-sdk/react/input';
+import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
+import { Textarea } from '@ui-sdk/react/textarea';
 import { api, eventPath, useLiveSnapshot } from './client.js';
 import { activeEntry, loadQueue, resumeToken, saveParticipant, saveQueue, setActiveEntry } from './audience-storage.js';
 import { AudienceBrand, ConnectionLabel, LockIcon, PollResults } from './audience-shared.jsx';
@@ -9,7 +16,7 @@ const entryLink = location.pathname.match(/^\/join\/([\w-]+)\/?$/)?.[1];
 
 function JoinScreen({ onJoin, error, busy, onClearError, code, setCode }) {
   return <main className="aud-entrance">
-    <header className="aud-entrance-head"><AudienceBrand /></header>
+    <header className="aud-entrance-head"><AudienceBrand /><ThemeToggle /></header>
     <div className="aud-entrance-body">
       <section className="aud-entrance-intro">
         <p className="eyebrow">Live events</p>
@@ -19,12 +26,14 @@ function JoinScreen({ onJoin, error, busy, onClearError, code, setCode }) {
       <section className="card aud-entry-card" aria-label="Event access">
         {busy && !code ? <p role="status">Joining the event…</p> :
           <form onSubmit={event => { event.preventDefault(); onJoin({ code }); }}>
-            <label htmlFor="event-code">Event code</label>
-            <p id="code-help" className="aud-field-help">Enter the six-digit code shown by the host.</p>
-            <input id="event-code" className="aud-code-input" inputMode="numeric" autoComplete="off" pattern="[0-9]{6}" required value={code} placeholder="000000" aria-describedby="code-help" onChange={event => { setCode(event.target.value.replace(/\D/g, '').slice(0, 6)); onClearError(); }} />
+            <Field>
+              <FieldLabel>Event code</FieldLabel>
+              <FieldDescription className="aud-field-help">Enter the six-digit code shown by the host.</FieldDescription>
+              <Input className="aud-code-input" inputMode="numeric" autoComplete="off" pattern="[0-9]{6}" required value={code} placeholder="000000" onValueChange={value => { setCode(value.replace(/\D/g, '').slice(0, 6)); onClearError(); }} />
+            </Field>
             {error && <p className="aud-error" role="alert">{error}</p>}
-            <button type="submit" className="button button--primary aud-join-button" disabled={busy || code.length !== 6}>{busy ? 'Joining…' : 'Join event'} <span aria-hidden="true">↗</span></button>
-            {entryLink && error && <button type="button" className="button button--quiet aud-retry-link" onClick={() => onJoin({ link: entryLink })}>Retry event link</button>}
+            <Button type="submit" className="button button--primary aud-join-button" disabled={busy || code.length !== 6}>{busy ? 'Joining…' : 'Join event'} <span aria-hidden="true">↗</span></Button>
+            {entryLink && error && <Button type="button" className="button button--quiet aud-retry-link" onClick={() => onJoin({ link: entryLink })}>Retry event link</Button>}
           </form>}
         <div className="aud-privacy-note"><LockIcon /> Your vote and questions are anonymous.</div>
       </section>
@@ -34,7 +43,7 @@ function JoinScreen({ onJoin, error, busy, onClearError, code, setCode }) {
 
 function PollPanel({ snapshot, queue, acknowledged, onVote, notices }) {
   const { event, poll, myVote } = snapshot;
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState(null);
   const heading = useRef(null);
   const queuedVote = queue.find(item => item.kind === 'vote' && item.generation === poll.generation);
   const voted = myVote ?? acknowledged;
@@ -46,11 +55,16 @@ function PollPanel({ snapshot, queue, acknowledged, onVote, notices }) {
     <div className="aud-content-top"><span className="eyebrow">Poll</span><span className={`aud-pill${canVote ? ' aud-pill--active' : ''}`} role="status">{stateLabel}</span></div>
     <h2 id="aud-poll-title" ref={heading} tabIndex={-1}>{poll.question}</h2>
     {canVote && <form onSubmit={formEvent => { formEvent.preventDefault(); if (selectedId) { heading.current?.focus(); onVote(selectedId, poll.generation); } }}>
-      <fieldset className="aud-options">
-        <legend>Choose one answer</legend>
-        {poll.options.map(option => <label key={option.id} className="aud-option"><input type="radio" name="choice" value={option.id} checked={selectedId === option.id} onChange={() => setSelectedId(option.id)} /><span>{option.label}</span></label>)}
-      </fieldset>
-      <button type="submit" className="button button--primary aud-submit" disabled={!selectedId}>Submit vote</button>
+      <Field>
+        <FieldLabel className="aud-option-label">Choose one answer</FieldLabel>
+        <RadioGroup className="aud-options" name="choice" value={selectedId} onValueChange={setSelectedId}>
+          {poll.options.map(option => <label key={option.id} className="aud-option">
+            <Radio value={option.id}><RadioIndicator /></Radio>
+            <span>{option.label}</span>
+          </label>)}
+        </RadioGroup>
+      </Field>
+      <Button type="submit" className="button button--primary aud-submit" disabled={!selectedId}>Submit vote</Button>
     </form>}
     {queuedVote && <p className="aud-feedback" role="status">Vote pending. Pulse will retry when you reconnect.</p>}
     {voted && <p className="aud-feedback" role="status">Vote submitted.</p>}
@@ -70,10 +84,12 @@ function QuestionPanel({ snapshot, queue, onQuestion, notices }) {
     <div className="aud-content-top"><span className="eyebrow">Q&amp;A</span>{accepting && <span className="aud-pill aud-pill--active">Taking questions</span>}</div>
     <h2 id="aud-question-title">Questions</h2>
     {accepting && <form className="aud-question-form" onSubmit={event => { event.preventDefault(); if (!draft.trim() || pending) return; onQuestion(draft.trim()); setDraft(''); }}>
-      <label htmlFor="aud-question-body">Ask a question</label>
-      <textarea id="aud-question-body" rows={3} value={draft} maxLength={MAX_QUESTION_LENGTH} placeholder="What would you like to ask?" aria-describedby="question-visibility" onChange={event => setDraft(event.target.value)} />
-      <p className="aud-field-help" id="question-visibility">Questions are anonymous. A moderator reviews each question before it is published.</p>
-      <button type="submit" className="button button--primary aud-submit" disabled={!draft.trim() || pending}>Send question</button>
+      <Field>
+        <FieldLabel>Ask a question</FieldLabel>
+        <Textarea rows={3} value={draft} maxLength={MAX_QUESTION_LENGTH} placeholder="What would you like to ask?" onValueChange={setDraft} />
+        <FieldDescription className="aud-field-help">Questions are anonymous. A moderator reviews each question before it is published.</FieldDescription>
+      </Field>
+      <Button type="submit" className="button button--primary aud-submit" disabled={!draft.trim() || pending}>Send question</Button>
     </form>}
     {pending && <p className="aud-feedback" role="status">Question pending. Pulse will retry when you reconnect.</p>}
     {notices?.text && <p className={notices.error ? 'aud-error' : 'aud-feedback'} role={notices.error ? 'alert' : 'status'}>{notices.text}</p>}
@@ -84,7 +100,6 @@ function QuestionPanel({ snapshot, queue, onQuestion, notices }) {
 function Participant({ session, onLeave }) {
   const { eventId, token } = session;
   const [snapshot, setSnapshot] = useState(session.snapshot);
-  const [tab, setTab] = useState('poll');
   const [queue, setQueue] = useState(() => loadQueue(eventId));
   const [notice, setNotice] = useState({});
   const [acknowledged, setAcknowledged] = useState(null);
@@ -151,17 +166,17 @@ function Participant({ session, onLeave }) {
   };
 
   return <main className="aud-participant">
-    <header className="aud-participant-head"><AudienceBrand /><ConnectionLabel status={liveStatus} /></header>
+    <header className="aud-participant-head"><AudienceBrand /><div className="aud-head-tools"><ConnectionLabel status={liveStatus} /><ThemeToggle /></div></header>
     <div className="aud-participant-body">
       <div className="aud-event-heading"><p className="eyebrow">Event {snapshot.event.code}</p><h1 ref={eventHeading} tabIndex={-1}>{snapshot.event.title}</h1></div>
-      {connectionError ? <section className="card aud-content-card"><p className="aud-error" role="alert">{connectionError}</p><button className="button button--secondary" type="button" onClick={onLeave}>Return to join</button></section> : <>
-        <nav className="aud-nav" aria-label="Event activities">
-          <button type="button" aria-pressed={tab === 'poll'} onClick={() => setTab('poll')}>Poll</button>
-          <button type="button" aria-pressed={tab === 'questions'} onClick={() => setTab('questions')}>Q&amp;A <span>{snapshot.questions.length}</span></button>
-        </nav>
-        <div hidden={tab !== 'poll'}><PollPanel key={snapshot.poll.generation} snapshot={snapshot} queue={queue} acknowledged={acknowledged} notices={notice.vote} onVote={(optionId, generation) => add({ kind: 'vote', optionId, generation })} /></div>
-        <div hidden={tab !== 'questions'}><QuestionPanel snapshot={snapshot} queue={queue} notices={notice.question} onQuestion={text => add({ kind: 'question', text })} /></div>
-      </>}
+      {connectionError ? <section className="card aud-content-card"><p className="aud-error" role="alert">{connectionError}</p><Button className="button button--secondary" type="button" onClick={onLeave}>Return to join</Button></section> : <Tabs defaultValue="poll">
+        <TabsList className="aud-nav" aria-label="Event activities">
+          <TabsTab value="poll">Poll</TabsTab>
+          <TabsTab value="questions">Q&amp;A <span>{snapshot.questions.length}</span></TabsTab>
+        </TabsList>
+        <TabsPanel value="poll" keepMounted><PollPanel key={snapshot.poll.generation} snapshot={snapshot} queue={queue} acknowledged={acknowledged} notices={notice.vote} onVote={(optionId, generation) => add({ kind: 'vote', optionId, generation })} /></TabsPanel>
+        <TabsPanel value="questions" keepMounted><QuestionPanel snapshot={snapshot} queue={queue} notices={notice.question} onQuestion={text => add({ kind: 'question', text })} /></TabsPanel>
+      </Tabs>}
     </div>
   </main>;
 }

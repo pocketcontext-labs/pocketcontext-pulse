@@ -33,18 +33,44 @@ try {
   let host = await pageFrom(organizer, '/');
   await host.getByLabel('Host access key').fill(hostKey);
   await host.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await host.getByRole('button', { name: 'New event' }).click();
+  const newEvent = host.getByRole('button', { name: 'New event' });
+  await newEvent.press('Enter');
+  const eventDialog = host.getByRole('dialog', { name: 'Create an event' });
+  await eventDialog.waitFor();
+  await host.waitForFunction(() => document.activeElement?.id === 'event-title');
+  await host.keyboard.press('Escape');
+  await eventDialog.waitFor({ state: 'hidden' });
+  await host.waitForFunction(() => document.activeElement?.textContent?.trim() === 'New event');
+  await newEvent.click();
   await host.getByLabel('Event name').fill('December all-hands');
   await host.getByLabel('Poll question').fill('What should we focus on next?');
   await host.getByLabel('Choice 1').fill('Product quality');
   await host.getByLabel('Choice 2').fill('Faster delivery');
   await host.getByRole('dialog').getByRole('button', { name: 'Create event' }).click();
   await host.getByRole('heading', { name: 'December all-hands' }).waitFor();
+  await host.emulateMedia({ colorScheme: 'dark' });
+  await host.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  const themeToggle = host.getByRole('button', { name: 'Dark mode', exact: true });
+  assert.equal(await themeToggle.getAttribute('aria-pressed'), 'true');
+  await themeToggle.click();
+  await host.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  assert.equal(await themeToggle.getAttribute('aria-pressed'), 'false');
+  if (process.env.PULSE_SCREENSHOTS_DIR) await host.screenshot({ path: join(process.env.PULSE_SCREENSHOTS_DIR, 'pulse-light.png') });
+  await themeToggle.click();
+  await host.reload();
+  await host.getByRole('heading', { name: 'December all-hands' }).waitFor();
+  assert.equal(await themeToggle.getAttribute('aria-pressed'), 'true');
+  await host.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await host.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  if (process.env.PULSE_SCREENSHOTS_DIR) await host.screenshot({ path: join(process.env.PULSE_SCREENSHOTS_DIR, 'pulse-dark.png') });
+
 
   const presenterLink = await host.getByRole('link', { name: 'Present', exact: true }).getAttribute('href');
   const moderatorLink = await host.getByRole('link', { name: 'Open moderator view' }).getAttribute('href');
   const presenter = await pageFrom(organizer, presenterLink);
   const moderator = await pageFrom(moderatorSession, moderatorLink);
+  assert.equal(await presenter.getByRole('button', { name: 'Dark mode', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await moderator.getByRole('button', { name: 'Dark mode', exact: true }).getAttribute('aria-pressed'), 'false');
   const qr = presenter.getByRole('img', { name: /Scan this QR code/ });
   await qr.waitFor();
   assert.ok((await qr.locator('path').getAttribute('d')).length > 100);
@@ -64,7 +90,7 @@ try {
     await route.abort();
   });
   const attendee = await pageFrom(guest, joinLink);
-  await attendee.getByRole('radio', { name: 'Product quality' }).check();
+  await attendee.getByRole('radio', { name: 'Product quality' }).press('Space');
   const retriedVote = attendee.waitForResponse(response => response.url().endsWith('/votes') && response.status() === 200);
   await attendee.getByRole('button', { name: 'Submit vote' }).click();
   await attendee.getByText('Vote submitted.', { exact: true }).waitFor();
@@ -78,7 +104,8 @@ try {
   assert.equal(await attendee.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 
   const question = 'Can we see the roadmap?';
-  await attendee.getByRole('button', { name: /Q&A/ }).click();
+  await attendee.getByRole('tab', { name: 'Poll' }).press('ArrowRight');
+  assert.equal(await attendee.getByRole('tab', { name: /Q&A/ }).getAttribute('aria-selected'), 'true');
   await attendee.getByLabel('Ask a question').fill(question);
   await attendee.getByRole('button', { name: 'Send question' }).click();
   await moderator.getByText(question).waitFor();
@@ -92,7 +119,8 @@ try {
     await host.getByRole('button', { name: 'December all-hands', exact: true }).first().click();
   }
   await closeButton.click();
-  await host.getByRole('button', { name: 'Close event and finish' }).click();
+  const confirmation = host.getByRole('alertdialog', { name: 'Close this event?' });
+  await confirmation.getByRole('button', { name: 'Close event and finish' }).click();
   const download = host.getByRole('link', { name: 'Download CSV' });
   await download.waitFor();
   const downloaded = host.waitForEvent('download');

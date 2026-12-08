@@ -1,3 +1,5 @@
+import { ThemeToggle } from './theme.jsx';
+import { Button } from '@ui-sdk/react/button';
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveSnapshot } from './client.js';
 import { QRCode } from './qr.jsx';
@@ -34,9 +36,10 @@ function PresenterLayout({ children, status, view, setView }) {
     <header className="aud-present-head">
       <div className="aud-present-identity"><AudienceBrand /><span>Presenter view</span></div>
       <div className="aud-present-tools">
+        <ThemeToggle />
         {status && <ConnectionLabel status={status} />}
-        {status && <button type="button" className="aud-present-tool" aria-pressed={view === 'questions'} onClick={() => setView(value => value === 'questions' ? 'poll' : 'questions')}>{view === 'questions' ? 'Show poll' : 'Show Q&A'}</button>}
-        {document.fullscreenEnabled && <button type="button" className="aud-present-tool" aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'} title={fullscreen ? 'Exit full screen' : 'Enter full screen'} onClick={toggleFullscreen}><FullscreenIcon /></button>}
+        {status && <Button type="button" className="aud-present-tool" onClick={() => setView(value => value === 'questions' ? 'poll' : 'questions')}>{view === 'questions' ? 'Show poll' : 'Show Q&A'}</Button>}
+        {document.fullscreenEnabled && <Button type="button" className="aud-present-tool" aria-label={fullscreen ? 'Exit full screen' : 'Enter full screen'} title={fullscreen ? 'Exit full screen' : 'Enter full screen'} onClick={toggleFullscreen}><FullscreenIcon /></Button>}
       </div>
     </header>
     {fullscreenError && <p className="aud-present-alert" role="alert">{fullscreenError}</p>}

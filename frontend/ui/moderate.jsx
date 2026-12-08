@@ -1,3 +1,4 @@
+import { ThemeToggle } from './theme.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Brand, ConsoleIcon, EmptyQuestions, Feedback, QuestionList, useConsoleEvent } from './host-shared.jsx';
 import './host.css';
@@ -17,7 +18,7 @@ function readModeratorToken(id) {
 
 function ModeratorFrame({ children }) {
   return <div className="pulse-console">
-    <header className="console-moderator-header"><div className="console-topline"><Brand /><span className="console-muted">Guest moderator</span></div></header>
+    <header className="console-moderator-header"><div className="console-topline"><Brand /><div className="aud-head-tools"><span className="console-muted">Guest moderator</span><ThemeToggle /></div></div></header>
     <main className="console-workspace console-moderator">{children}</main>
   </div>;
 }

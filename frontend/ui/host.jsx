@@ -1,6 +1,11 @@
+import { ThemeToggle } from './theme.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '@ui-sdk/react/alert-dialog';
+import { Button as SDKButton } from '@ui-sdk/react/button';
+import { Field, FieldLabel } from '@ui-sdk/react/field';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select';
 import { api, eventPath } from './client.js';
-import { Badge, Brand, Button, ButtonLink, ConsoleIcon, Dialog, EmptyQuestions, Feedback, QuestionList, useConsoleEvent } from './host-shared.jsx';
+import { Badge, Brand, Button, ButtonLink, ConsoleIcon, Dialog, EmptyQuestions, Feedback, QuestionList, TextField, useConsoleEvent } from './host-shared.jsx';
 import './host.css';
 
 const eventLabels = { ready: 'Ready to start', live: 'Event live', closed: 'Event closed' };
@@ -25,13 +30,13 @@ function SignIn({ onSignedIn, loading }) {
     }
   }
   return <main className="pulse-console console-auth"><div className="console-auth-shell">
-    <Brand />
+    <div className="console-auth-header"><Brand /><ThemeToggle /></div>
     <section className="console-card" aria-labelledby="sign-in-title">
       <h1 className="console-heading" id="sign-in-title">Host sign in</h1>
       {loading ? <p className="console-description" role="status">Checking your session…</p> : <>
         <p className="console-description">Enter your host access key to manage events.</p>
         <form className="console-form" onSubmit={submit}>
-          <label className="console-field">Host access key<input name="key" type="password" autoComplete="current-password" required /></label>
+          <TextField label="Host access key" name="key" type="password" autoComplete="current-password" required />
           <Feedback error={error} />
           <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
         </form>
@@ -81,21 +86,29 @@ function CreateEvent({ onCreated, onDismiss }) {
       setBusy(false);
     }
   }
-  return <Dialog title="Create an event" onDismiss={() => { if (!busy) onDismiss(); }}>
+  return <Dialog title="Create an event" initialFocus="#event-title" dismissible={!busy} onDismiss={onDismiss}>
     <form className="console-form" onSubmit={submit}>
-      <label className="console-field">Event name<input name="title" placeholder="December all-hands" maxLength={120} required autoFocus /></label>
-      <label className="console-field">Poll question<input name="question" placeholder="What should we focus on next?" maxLength={240} required /></label>
+      <TextField label="Event name" id="event-title" name="title" placeholder="December all-hands" maxLength={120} required />
+      <TextField label="Poll question" name="question" placeholder="What should we focus on next?" maxLength={240} required />
       <fieldset>
         <legend>Answer choices</legend>
         {choices.map((key, index) => <div className="console-option-row" key={key}>
-          <label className="console-field">Choice {index + 1}<input name="option" maxLength={100} required /></label>
+          <TextField label={`Choice ${index + 1}`} name="option" maxLength={100} required />
           {choices.length > 2 && <Button variant="quiet" aria-label={`Remove choice ${index + 1}`} onClick={() => setChoices(current => current.filter(choice => choice !== key))}><ConsoleIcon name="close" /></Button>}
         </div>)}
         {choices.length < 10 && <Button variant="quiet" onClick={() => { const key = nextChoice.current++; setChoices(current => [...current, key]); }}><ConsoleIcon name="plus" /> Add choice</Button>}
       </fieldset>
-      <label className="console-field">Audience results
-        <select name="visibility" defaultValue="live"><option value="live">Show while voting</option><option value="after-close">Show after the poll closes</option><option value="never">Keep private</option></select>
-      </label>
+      <Field className="console-field">
+        <FieldLabel>Audience results</FieldLabel>
+        <Select name="visibility" defaultValue="live">
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="live">Show while voting</SelectItem>
+            <SelectItem value="after-close">Show after the poll closes</SelectItem>
+            <SelectItem value="never">Keep private</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
       <Feedback error={error} />
       <div className="console-actions"><Button variant="quiet" disabled={busy} onClick={onDismiss}>Cancel</Button><Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating event…' : 'Create event'}</Button></div>
     </form>
@@ -199,12 +212,29 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
       <Button variant="quiet" onClick={() => setDialog({ title: 'Manage shared access', access: true })}>Manage access</Button>
       {!ended && <Button variant="danger" onClick={() => setDialog({ title: 'Close this event?', close: true })}>Close event</Button>}
     </div>
-    {dialog && <Dialog title={dialog.title} onDismiss={() => setDialog(null)}><div className="console-card-content">
-      <Feedback error={dialog.close || dialog.access ? error : ''} />
-      {dialog.link && <label className="console-field">Select and copy this link<input readOnly value={dialog.link} onFocus={event => event.currentTarget.select()} autoFocus /></label>}
-      {dialog.close && <><p className="console-description">Voting and question submissions will end. You can download the event report after closing.</p><div className="console-end"><Button disabled={busy} onClick={() => setDialog(null)}>Keep event open</Button><Button variant="danger" disabled={busy} onClick={() => run('close_event')}>Close event and finish</Button></div></>}
-      {dialog.access && <><p className="console-description">Reset a link to end access for anyone using the current link.</p><div className="console-end"><Button disabled={busy} onClick={() => run('revoke_display')}>Reset presenter link</Button><Button disabled={busy} onClick={() => run('revoke_moderator')}>Reset moderator link</Button></div></>}
-    </div></Dialog>}
+    {dialog?.close && <AlertDialog defaultOpen dismissible={!busy} onOpenChange={open => { if (!open) setDialog(null); }}>
+      <AlertDialogBackdrop className="console-dialog-backdrop" />
+      <AlertDialogContent className="console-dialog">
+        <div className="console-card-header"><AlertDialogTitle>{dialog.title}</AlertDialogTitle></div>
+        <div className="console-card-content">
+          <AlertDialogDescription className="console-description">Voting and question submissions will end. You can download the event report after closing.</AlertDialogDescription>
+          <Feedback error={error} />
+          <div className="console-end">
+            <AlertDialogClose className="console-button console-button-light" disabled={busy}>Keep event open</AlertDialogClose>
+            <AlertDialogClose className="console-button console-button-danger" value="confirm" data-agent-confirm="End voting and question submissions" action={async () => {
+              if (!await run('close_event')) throw new Error('The event could not be closed.');
+            }}>Close event and finish</AlertDialogClose>
+          </div>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog>}
+    {dialog && !dialog.close && <Dialog title={dialog.title} initialFocus={dialog.link ? '#copy-link' : undefined} onDismiss={() => setDialog(null)}>
+      <div className="console-card-content">
+        <Feedback error={dialog.access ? error : ''} />
+        {dialog.link && <TextField label="Select and copy this link" id="copy-link" data-agent-secret readOnly value={dialog.link} onFocus={event => event.currentTarget.select()} />}
+        {dialog.access && <><p className="console-description">Reset a link to end access for anyone using the current link.</p><div className="console-end"><Button disabled={busy} data-agent-confirm="End access through the current presenter link" onClick={() => run('revoke_display')}>Reset presenter link</Button><Button disabled={busy} data-agent-confirm="End access through the current moderator link" onClick={() => run('revoke_moderator')}>Reset moderator link</Button></div></>}
+      </div>
+    </Dialog>}
   </>;
 }
 
@@ -257,22 +287,27 @@ function HostConsole({ onSignedOut }) {
   const activeEvent = events.find(event => event.id === selected);
   return <div className="pulse-console console-frame">
     <aside className="console-sidebar" aria-label="Host navigation">
-      <Brand />
+      <div className="console-sidebar-brand"><Brand /></div>
+      <div className="console-sidebar-create"><Button variant="primary" onClick={() => setCreate(true)}><ConsoleIcon name="plus" /> New event</Button></div>
       <nav className="console-sidebar-menu" aria-labelledby="event-nav-title">
         <h2 id="event-nav-title">Events</h2>
-        {events.map(event => <button type="button" className="console-event-link" key={event.id} aria-current={selected === event.id ? 'page' : undefined} onClick={() => select(event.id)}><ConsoleIcon name="calendar" />{event.title}</button>)}
+        {events.map(event => <SDKButton type="button" className="console-event-link" key={event.id} aria-current={selected === event.id ? 'page' : undefined} onClick={() => select(event.id)}><ConsoleIcon name="calendar" />{event.title}</SDKButton>)}
       </nav>
-      <div className="console-sidebar-footer"><a className="console-event-link" href="/join" target="_blank" rel="noreferrer"><ConsoleIcon name="arrow" /> Join an event</a><button type="button" className="console-event-link" onClick={signOut}><ConsoleIcon name="exit" /> Sign out</button></div>
+      <div className="console-sidebar-footer">
+        <a className="console-event-link" href="/join" target="_blank" rel="noreferrer"><ConsoleIcon name="arrow" /> Join event</a>
+        <ThemeToggle />
+        <SDKButton type="button" className="theme-toggle" aria-label="Sign out" title="Sign out" onClick={signOut}><ConsoleIcon name="exit" /></SDKButton>
+      </div>
     </aside>
     <div className="console-body">
-      <header className="console-topline"><div className="console-breadcrumb">Host console{activeEvent && <><ConsoleIcon name="chevron" size={13} /><strong>{activeEvent.title}</strong></>}</div><Button variant="primary" onClick={() => setCreate(true)}><ConsoleIcon name="plus" /> New event</Button></header>
+      <header className="console-topline"><div className="console-breadcrumb">Host console{activeEvent && <><ConsoleIcon name="chevron" size={13} /><strong>{activeEvent.title}</strong></>}</div></header>
       <main className="console-workspace">
         <Feedback error={error} />
         {selected ? <Workspace key={selected} eventId={selected} initialSnapshot={initial?.event.id === selected ? initial : undefined} onSessionExpired={onSignedOut} /> : <>
           <header className="console-event-title"><div><h1 className="console-heading">Your events</h1><p className="console-description">Run live polls and moderate questions from your audience.</p></div></header>
           {loading && <p className="console-muted" role="status">Loading events…</p>}
           {!loading && events.length === 0 && <section className="console-fresh" aria-labelledby="first-event-title"><div><h2 id="first-event-title">Create your first event</h2><p className="console-description">Set up a poll and invite your audience with a code or QR scan.</p></div><Button variant="primary" onClick={() => setCreate(true)}><ConsoleIcon name="plus" /> Create event</Button></section>}
-          {events.length > 0 && <section className="console-card" aria-label="Saved events"><div className="console-card-content">{events.map(event => <button key={event.id} className="console-event-link" type="button" onClick={() => select(event.id)}><ConsoleIcon name="calendar" />{event.title}<ConsoleIcon name="chevron" size={14} /></button>)}</div></section>}
+          {events.length > 0 && <section className="console-card" aria-label="Saved events"><div className="console-card-content">{events.map(event => <SDKButton key={event.id} className="console-event-link" type="button" onClick={() => select(event.id)}><ConsoleIcon name="calendar" />{event.title}<ConsoleIcon name="chevron" size={14} /></SDKButton>)}</div></section>}
         </>}
       </main>
     </div>
