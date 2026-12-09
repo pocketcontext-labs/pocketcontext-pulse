@@ -27,7 +27,7 @@ import (
 )
 
 func main() {
-	rt, err := appserver.New(appconfig.Config())
+	rt, err := appconfig.NewRuntime()
 	if err != nil {
 		log.Fatalf("pocketcontext-pulse: configuration error: %v", err)
 	}

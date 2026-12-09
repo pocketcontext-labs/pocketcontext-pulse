@@ -1,12 +1,4 @@
 // Package appconfig assembles the PocketContext Core configuration for Pulse.
-// It owns the application identity, public-route policy, hooks stubs, and text.
-//
-// Composition seams:
-//   - B (storage) will wire Hooks.AfterDatabaseCheck and Hooks.Register with
-//     native migrations and the Store.Changed write-back callback.
-//   - D (HTTP boundary) will replace the PublicRoute stub with the real
-//     method-and-path allowlist for the four Pulse screens, assets, sign-in
-//     and the Pulse API endpoints.
 package appconfig
 
 import (
@@ -65,93 +57,32 @@ var PulseIdentity = appidentity.Identity{
 }
 
 // Policy returns the Core policy for Pulse.
-//
-// TODO(D): Replace PublicRoute stub with the real method-and-path allowlist
-// covering the four screen routes (/, /join, /present, /moderate), exact asset
-// names, sign-in endpoints, and the Pulse API paths. Use Core's
-// appserver.ReaderAssetName for asset entries. Keep admin, collection, realtime,
-// local-control and generic SQL/search routes out of the allowlist.
 func Policy() appserver.Policy {
 	return appserver.Policy{
-		// PublicRoute is a closed stub until D supplies the real allowlist.
-		// It currently denies all non-auth public requests so the binary can
-		// build and owner sign-in works through Core's fixed routes.
-		PublicRoute: func(_ core.App) func(method, path string) bool {
-			return func(_, _ string) bool { return false }
-		},
-
-		Accounts: appserver.AccountsSingle,
-
-		// Maintenance.ReadPosts and ReadGets must be non-nil (even if empty).
-		// TODO(D): add Pulse read-only paths here once routes are finalized.
+		PublicRoute: PublicRoute,
+		Accounts:    appserver.AccountsSingle,
 		Maintenance: maintenance.Policy{
 			ReadPosts: map[string]bool{},
-			ReadGets:  map[string]bool{},
+			ReadGets: map[string]bool{
+				"/join": true, "/present": true, "/moderate": true,
+				"/api/events": true,
+			},
 		},
-
-		// Observe.Tools and Observe.APIRoutes must be non-nil (even if empty).
-		// TODO(future MCP): register Pulse tool names and API route templates.
-		Observe: mcpobserve.Policy{
-			Tools:     []string{},
-			APIRoutes: []string{},
-		},
-
-		// OAuthScope is the MCP scope token for Pulse. At most 64 bytes,
-		// RFC 6749 scope-token characters only.
-		OAuthScope: "pulse.host",
-
-		// PublicBodyLimit caps unauthenticated request bodies outside sign-in.
-		// Matches the existing Pulse MaxBytesReader limit of 16 KiB for join/votes.
-		PublicBodyLimit: 1 << 14, // 16 KiB
-
-		// Legacy identifies databases written by earlier Pulse releases.
-		// Pulse Go v1 (Node) and v2 use modernc/sqlite directly with PRAGMA
-		// user_version migrations, not PocketBase collections.
-		// B will register the exact migration file names and tables.
-		// TODO(B): add legacy migration names and table names here.
+		Observe:         mcpobserve.Policy{Tools: []string{}, APIRoutes: []string{}},
+		OAuthScope:      "pulse.host",
+		PublicBodyLimit: pulseBodyLimit,
 		Legacy: appserver.LegacySchema{
 			Migrations:  []string{},
-			Tables:      []string{},
-			Description: "",
+			Tables:      []string{"events", "code_reservations"},
+			Description: "an earlier SQLite-based Pulse release",
 		},
-
-		// Hosted is zero: Pulse does not currently have a managed hosted mode.
-		// Set HostedBudget fields here if hosted mode is added in a later release.
+		Hosted: appserver.HostedBudget{Label: "pulse_owner", Burst: 120, PerSecond: 20},
 	}
 }
 
-// Hooks returns Core hook stubs for Pulse. All hooks are nil until the
-// respective agents wire them in.
-//
-// Seam for B (storage):
-//   - AfterDatabaseCheck: register native Go migrations and obtain the Store
-//     reference; call store.Changed() write-back via the callback pattern.
-//   - Register: hook.Register(app core.App, ctx appserver.RegisterContext)
-//     installs Pulse collections and indexes and runs PocketBase model hooks.
-//
-// Seam for D (HTTP):
-//   - Routes: hook.Routes(e *core.ServeEvent) registers Pulse API routes after
-//     Core's local routes. This is where D wires the event API, stream, votes,
-//     Q&A, commands, snapshot, and CSV report handlers.
+// Hooks returns the app-specific Core extension points.
 func Hooks() appserver.Hooks {
-	return appserver.Hooks{
-		// TODO(B): AfterDatabaseCheck — run Pulse native Go migrations and wire
-		// the Store.Changed() callback so Core's write-back is notified on every
-		// successful SQL-only commit (votes, receipts, event history).
-		AfterDatabaseCheck: nil,
-
-		// TODO(B): Register — install Pulse PocketBase collections/indexes and
-		// attach model hooks for event and poll records.
-		Register: nil,
-
-		// TODO(D): Routes — register Pulse HTTP API routes on the Core router.
-		// All routes must be listed in Policy.PublicRoute or guarded by auth.
-		Routes: nil,
-
-		// Background, OnHostedRestore, AllowSignIn, MCPRedirectExceptions
-		// all remain nil: Pulse has no background worker, no hosted restore
-		// policy, single-owner accounts, and no MCP redirect exceptions yet.
-	}
+	return appserver.Hooks{}
 }
 
 // Text returns the product copy for Pulse UI and email flows.
@@ -169,7 +100,7 @@ func Text() appserver.Text {
 		OAuthConsent: appserver.OAuthConsentText{
 			ConnectionsHTML: "<p>These connected apps can access your Pulse host console.</p>",
 			RequestHTML:     "<p><strong>{{.Name}}</strong> is requesting access to your Pulse host console.</p>",
-			SignInHTML:       `Open your Pulse console in another browser tab and sign in, then return here to continue.`,
+			SignInHTML:      `Open your Pulse console in another browser tab and sign in, then return here to continue.`,
 		},
 	}
 }
@@ -186,4 +117,20 @@ func Config() appserver.Config {
 		Hooks:    Hooks(),
 		Text:     Text(),
 	}
+}
+
+// NewRuntime constructs Core and attaches routes with this runtime's owner check.
+// Options can add composition hooks before Core validates its configuration.
+func NewRuntime(options ...func(*appserver.Config)) (*appserver.Runtime, error) {
+	cfg := Config()
+	var runtime *appserver.Runtime
+	cfg.Hooks.Routes = func(e *core.ServeEvent) error {
+		return registerRoutes(e, runtime)
+	}
+	for _, option := range options {
+		option(&cfg)
+	}
+	var err error
+	runtime, err = appserver.New(cfg)
+	return runtime, err
 }
