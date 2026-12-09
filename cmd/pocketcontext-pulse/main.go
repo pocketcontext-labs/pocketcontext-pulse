@@ -54,6 +54,16 @@ func main() {
 	case "serve":
 		runServe(rt, args[1:])
 
+	case "init":
+		if err := initProject(rt, args[1:]); err != nil {
+			log.Fatalf("pocketcontext-pulse init: %v", err)
+		}
+
+	case "login-link":
+		if err := loginLink(rt, args[1:]); err != nil {
+			log.Fatalf("pocketcontext-pulse login-link: %v", err)
+		}
+
 	case "open":
 		runOpen(rt, args[1:])
 
@@ -101,20 +111,35 @@ func runOpen(rt *appserver.Runtime, args []string) {
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
-	_ = public // passed through to EnsureRunning options in the future
 
 	p, err := rt.Resolve(*db)
 	if err != nil {
 		log.Fatalf("pocketcontext-pulse open: %v", err)
 	}
 
-	if err := appserver.EnsureRunning(p, appserver.StartOptions{}); err != nil {
+	if err := appserver.EnsureRunning(p, appserver.StartOptions{TCP: !*public}); err != nil {
 		log.Fatalf("pocketcontext-pulse open: %v", err)
 	}
 
-	if err := appserver.OpenBrowser(p.URL()); err != nil {
+	if !*public {
+		if err := appserver.EnableTCP(p); err != nil {
+			log.Fatalf("pocketcontext-pulse open: %v", err)
+		}
+	}
+	target := p.URL()
+	if *public {
+		instance, err := appserver.Health(p)
+		if err != nil {
+			log.Fatalf("pocketcontext-pulse open: %v", err)
+		}
+		if instance.PublicURL == "" {
+			log.Fatal("pocketcontext-pulse open: this project has no public URL")
+		}
+		target = instance.PublicURL
+	}
+	if err := appserver.OpenBrowser(target); err != nil {
 		log.Printf("pocketcontext-pulse open: could not open browser: %v", err)
-		fmt.Println(p.URL())
+		fmt.Println(target)
 	}
 }
 
@@ -141,6 +166,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage: pocketcontext-pulse <subcommand> [flags]
 
 Subcommands:
+  init     [--db path] --password-stdin
+  login-link [--db path]
   serve    [--db path] [--headless] [--take-over] [--tcp-only] [--port n]
   open     [--db path] [--public]
   recover  [--db path] [--keep-local]
