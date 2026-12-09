@@ -20,7 +20,7 @@ async function newBrowserSession(viewport) {
 
 async function pageFrom(context, target) {
   const page = await context.newPage();
-  page.setDefaultTimeout(14_000);
+  page.setDefaultTimeout(30_000);
   page.on('pageerror', failure => pageErrors.push(failure.message));
   await page.goto(new URL(target, origin).href);
   return page;

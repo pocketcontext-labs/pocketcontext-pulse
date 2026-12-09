@@ -35,10 +35,11 @@ Each project has a database snapshot and Core configuration in its project direc
 make check-deps frontend build test
 node tests/browser.mjs
 node frontend/tests/agent.mjs
+PULSE_LEGACY_GO_BINARY=/absolute/path/to/legacy/pulse node tests/cutover.mjs
 PULSE_NODE_SERVER=/absolute/path/to/server/index.mjs node tests/check-node-compat.mjs
 ```
 
-The HTTP and migration tests cover role restrictions, typed ballots, receipt replay, and restart from the synced snapshot. The pilot opens 32 independent participant streams, sends votes while the host switches polls, reconnects all streams, and measures vote, reconnect and restart latency. Use its counts and timings to reproduce the workload on the intended host before expanding beyond 32 participants. This is a local pilot size. Run the same workload behind the actual proxy before setting a hosted limit.
+Build a legacy Go binary from revision `e98bb77` (v1) or `a89a8a6` (v2) for the cutover rehearsal. The HTTP and migration tests cover role restrictions, typed ballots, receipt replay, and restart from the synced snapshot. The pilot opens 32 independent participant streams, sends votes while the host switches polls, reconnects all streams, and measures vote, reconnect and restart latency. Use its counts and timings to reproduce the workload on the intended host before expanding beyond 32 participants. This is a local pilot size. Run the same workload behind the actual proxy before setting a hosted limit.
 
 The browser suites require Playwright and Chromium. Set `PULSE_PLAYWRIGHT_MODULE` to the path to an installed Playwright module if needed, or `PULSE_CHROMIUM_EXECUTABLE` to use a specific Chromium binary. Set `PULSE_TEST_BINARY` to select the server executable for the HTTP, pilot, browser, or legacy compatibility tests.
 

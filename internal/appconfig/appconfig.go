@@ -78,7 +78,7 @@ func Policy() appserver.Policy {
 		PublicBodyLimit: pulseBodyLimit,
 		Legacy: appserver.LegacySchema{
 			Migrations:  []string{},
-			Tables:      []string{"events", "code_reservations"},
+			Tables:      []string{"installation", "events", "code_reservations", "ballots"},
 			Description: "an earlier SQLite-based Pulse release",
 		},
 		Hosted: appserver.HostedBudget{Label: "pulse_owner", Burst: 120, PerSecond: 20},

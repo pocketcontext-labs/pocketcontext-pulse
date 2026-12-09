@@ -2,7 +2,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -20,14 +19,6 @@ func main() {
 	}
 
 	args := os.Args[1:]
-
-	// Legacy Drop manifest flag kept for compatibility with existing Drop setup.
-	if len(args) == 1 && args[0] == "--drop-manifest" {
-		if err := json.NewEncoder(os.Stdout).Encode(dropManifest()); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 
 	if len(args) == 0 {
 		printUsage()
@@ -174,26 +165,5 @@ Subcommands:
   verify-import --source pulse.sqlite --db project/pulse.db
   stop     [--db path]
   recover  [--db path] [--keep-local]
-  version
-
-  --drop-manifest   print Drop manifest JSON (legacy)`)
-}
-
-// dropManifest returns the Drop v1 manifest for Pulse.
-// Kept for compatibility until the managed Drop lifecycle (F) is wired.
-func dropManifest() map[string]any {
-	return map[string]any{
-		"schema":         "drop.manifest/v1",
-		"app":            appconfig.PulseIdentity.AppID,
-		"version":        appconfig.PulseVersion,
-		"display_name":   appconfig.PulseIdentity.DisplayName,
-		"summary":        "Live polling and moderated audience Q&A.",
-		"http_port":      appconfig.PulseIdentity.DefaultPort,
-		"hook_port":      0,
-		"health":         "tcp",
-		"readiness_path": "/healthz",
-		"hooks":          []string{},
-		"requires":       []string{"persistent_volume"},
-		"minimum":        map[string]any{"memory_mib": 256, "cpu_quarters": 1, "disk_mib": 2048},
-	}
+  version`)
 }
