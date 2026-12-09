@@ -2,15 +2,12 @@ import { ThemeToggle } from './theme.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '@ui-sdk/react/alert-dialog';
 import { Button as SDKButton } from '@ui-sdk/react/button';
-import { Field, FieldLabel } from '@ui-sdk/react/field';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select';
 import { api, eventPath } from './client.js';
 import { Badge, Brand, Button, ButtonLink, ConsoleIcon, Dialog, EmptyQuestions, Feedback, QuestionList, TextField, useConsoleEvent } from './host-shared.jsx';
+import { PollQueue } from './host-polls.jsx';
 import './host.css';
 
 const eventLabels = { ready: 'Ready to start', live: 'Event live', closed: 'Event closed' };
-const pollLabels = { ready: 'Poll ready', open: 'Poll open', closed: 'Poll closed' };
-const visibilityLabels = { live: 'Results visible while voting', 'after-close': 'Results visible after the poll closes', never: 'Results visible to the host only' };
 
 function SignIn({ onSignedIn, loading }) {
   const [error, setError] = useState('');
@@ -51,26 +48,14 @@ function eventRequestId() {
 }
 
 function CreateEvent({ onCreated, onDismiss }) {
-  const nextChoice = useRef(3);
   const previous = useRef(null);
-  const [choices, setChoices] = useState([1, 2]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event) {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const draft = {
-      title: fields.get('title').trim(),
-      question: fields.get('question').trim(),
-      options: fields.getAll('option').map(choice => choice.trim()),
-      visibility: fields.get('visibility'),
-    };
-    if (!draft.title || !draft.question || draft.options.some(choice => !choice)) {
-      setError('Enter an event name, poll question and a label for each choice.');
-      return;
-    }
-    if (new Set(draft.options.map(choice => choice.toLowerCase())).size !== draft.options.length) {
-      setError('Give each answer choice a distinct label.');
+    const draft = { title: new FormData(event.currentTarget).get('title').trim() };
+    if (!draft.title) {
+      setError('Enter an event name.');
       return;
     }
     const fingerprint = JSON.stringify(draft);
@@ -89,26 +74,6 @@ function CreateEvent({ onCreated, onDismiss }) {
   return <Dialog title="Create an event" initialFocus="#event-title" dismissible={!busy} onDismiss={onDismiss}>
     <form className="console-form" onSubmit={submit}>
       <TextField label="Event name" id="event-title" name="title" placeholder="December all-hands" maxLength={120} required />
-      <TextField label="Poll question" name="question" placeholder="What should we focus on next?" maxLength={240} required />
-      <fieldset>
-        <legend>Answer choices</legend>
-        {choices.map((key, index) => <div className="console-option-row" key={key}>
-          <TextField label={`Choice ${index + 1}`} name="option" maxLength={100} required />
-          {choices.length > 2 && <Button variant="quiet" aria-label={`Remove choice ${index + 1}`} onClick={() => setChoices(current => current.filter(choice => choice !== key))}><ConsoleIcon name="close" /></Button>}
-        </div>)}
-        {choices.length < 10 && <Button variant="quiet" onClick={() => { const key = nextChoice.current++; setChoices(current => [...current, key]); }}><ConsoleIcon name="plus" /> Add choice</Button>}
-      </fieldset>
-      <Field className="console-field">
-        <FieldLabel>Audience results</FieldLabel>
-        <Select name="visibility" defaultValue="live">
-          <SelectTrigger><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="live">Show while voting</SelectItem>
-            <SelectItem value="after-close">Show after the poll closes</SelectItem>
-            <SelectItem value="never">Keep private</SelectItem>
-          </SelectContent>
-        </Select>
-      </Field>
       <Feedback error={error} />
       <div className="console-actions"><Button variant="quiet" disabled={busy} onClick={onDismiss}>Cancel</Button><Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating event…' : 'Create event'}</Button></div>
     </form>
@@ -122,27 +87,6 @@ function makeLink(route, id, token) {
   return url.href;
 }
 
-function PollCard({ poll, ended, busy, onCommand }) {
-  const labels = { ready: 'Open poll', open: 'Close poll', closed: 'Reopen poll' };
-  const actions = { ready: 'open_poll', open: 'close_poll', closed: 'reopen_poll' };
-  const total = poll.totalVotes ?? 0;
-  return <section className="console-card" aria-labelledby="poll-title">
-    <div className="console-card-header"><div><h2 id="poll-title">Live poll</h2><p className="console-muted console-subhead">Single choice</p></div><Badge state={poll.status}>{pollLabels[poll.status]}</Badge></div>
-    <div className="console-card-content">
-      <h3>{poll.question}</h3>
-      <ul className="console-chart" aria-label="Poll totals">
-        {poll.options.map(option => <li key={option.id}>
-          <div className="console-chart-label"><span>{option.label}</span><strong>{option.count ?? 0} {(option.count ?? 0) === 1 ? 'vote' : 'votes'}</strong></div>
-          <div className="console-chart-track" aria-hidden="true"><div className="console-chart-value" style={{ width: `${total ? Math.round((option.count ?? 0) / total * 100) : 0}%` }} /></div>
-        </li>)}
-      </ul>
-    </div>
-    <div className="console-toolbar"><div><strong>{total} {total === 1 ? 'vote' : 'votes'}</strong><p className="console-muted console-subhead">{visibilityLabels[poll.visibility]}</p></div>
-      {!ended && <Button variant={poll.status === 'open' ? 'light' : 'primary'} disabled={busy} onClick={() => onCommand(actions[poll.status])}>{labels[poll.status]}</Button>}
-    </div>
-  </section>;
-}
-
 function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
   const { snapshot, connection, error, authError, busy, command } = useConsoleEvent({ eventId, initialSnapshot });
   const [dialog, setDialog] = useState(null);
@@ -152,7 +96,7 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
   }, [authError, onSessionExpired]);
   if (!snapshot) return <><Feedback error={error} />{!authError && <p className="console-muted" role="status">Loading the event…</p>}</>;
 
-  const { event, poll, questions } = snapshot;
+  const { event, poll, polls, questions } = snapshot;
   const ended = event.status === 'closed';
   const pending = questions.filter(question => question.status === 'pending');
   const reviewed = questions.filter(question => question.status !== 'pending');
@@ -170,9 +114,9 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
     }
   }
 
-  async function run(action, questionId) {
+  async function run(action, fields) {
     setNotice('');
-    const succeeded = await command(action, questionId);
+    const succeeded = await command(action, fields);
     if (succeeded && dialog) setDialog(null);
     return succeeded;
   }
@@ -196,7 +140,7 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
       <Button onClick={() => copy('Join link', joinLink)}><ConsoleIcon name="link" /> Copy join link</Button>
     </section>}
     <div className="console-grid">
-      <PollCard poll={poll} busy={busy} ended={ended} onCommand={run} />
+      <PollQueue polls={polls ?? (poll ? [poll] : [])} focusedPoll={poll} busy={busy} ended={ended} error={error} onCommand={run} />
       <section className="console-card" aria-labelledby="questions-title">
         <div className="console-card-header"><div><h2 id="questions-title">Audience Q&amp;A</h2><p className="console-muted console-subhead">{pending.length} awaiting review</p></div><span className="console-empty-icon"><ConsoleIcon name="bubble" /></span></div>
         <div className="console-card-content">

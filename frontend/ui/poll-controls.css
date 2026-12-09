@@ -1,0 +1,19 @@
+.aud-options { display: grid; gap: 7px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.aud-option-label { margin-bottom: 9px; color: var(--muted); font-size: .87rem; }
+.aud-option { display: flex; align-items: center; gap: 9px; min-height: 48px; border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; overflow-wrap: anywhere; cursor: pointer; }
+.aud-option:hover { border-color: var(--field-border); }
+.aud-option:has([data-checked]) { background: var(--accent-soft); border-color: var(--focus); }
+.aud-option [data-slot="radio"] { flex: 0 0 17px; width: 17px; height: 17px; }
+.aud-results { margin-top: 17px; }
+.aud-result-list { display: grid; gap: 13px; list-style: none; margin: 0; padding: 0; }
+.aud-result-detail { display: flex; align-items: flex-end; justify-content: space-between; gap: 9px; margin-bottom: 5px; font-size: .96rem; font-weight: 670; }
+.aud-result-detail > span:first-child { overflow-wrap: anywhere; min-width: 0; }
+.aud-result-detail small { color: var(--muted); font-size: .75em; font-weight: 550; }
+.aud-result-detail > span:first-child small { margin-left: .5em; }
+.aud-result-value { display: flex; gap: 6px; align-items: baseline; flex: 0 0 auto; }
+.aud-result-track { background: var(--surface-muted); height: 8px; border-radius: 20px; overflow: hidden; }
+.aud-result-track span { display: block; height: 100%; border-radius: inherit; background: var(--chart); }
+.aud-result-row--leading .aud-result-track span { background: var(--green); }
+.aud-total { color: var(--muted); font-size: .85rem; margin: 12px 0 0; }
+.aud-option [data-slot="checkbox"] { flex: 0 0 17px; width: 17px; height: 17px; }
+.aud-result-average { margin: 0; }

@@ -43,11 +43,13 @@ try {
   await host.waitForFunction(() => document.activeElement?.textContent?.trim() === 'New event');
   await newEvent.click();
   await host.getByLabel('Event name').fill('December all-hands');
-  await host.getByLabel('Poll question').fill('What should we focus on next?');
-  await host.getByLabel('Choice 1').fill('Product quality');
-  await host.getByLabel('Choice 2').fill('Faster delivery');
   await host.getByRole('dialog').getByRole('button', { name: 'Create event' }).click();
   await host.getByRole('heading', { name: 'December all-hands' }).waitFor();
+  await host.getByRole('button', { name: 'Add poll', exact: true }).click();
+  await host.getByLabel('Poll question', { exact: true }).fill('What should we focus on next?');
+  await host.getByLabel('Choice 1').fill('Product quality');
+  await host.getByLabel('Choice 2').fill('Faster delivery');
+  await host.getByRole('button', { name: 'Save poll', exact: true }).click();
   await host.emulateMedia({ colorScheme: 'dark' });
   await host.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   const themeToggle = host.getByRole('button', { name: 'Dark mode', exact: true });
@@ -65,6 +67,15 @@ try {
   if (process.env.PULSE_SCREENSHOTS_DIR) await host.screenshot({ path: join(process.env.PULSE_SCREENSHOTS_DIR, 'pulse-dark.png') });
 
 
+  const privatePoll = 'Leave feedback for the host';
+  await host.getByRole('button', { name: 'Add poll', exact: true }).click();
+  const pollEditor = host.getByRole('dialog', { name: 'Add poll' });
+  await pollEditor.getByLabel('Poll question', { exact: true }).fill(privatePoll);
+  await pollEditor.getByLabel('Question type', { exact: true }).click();
+  await host.getByRole('option', { name: 'Short text', exact: true }).click();
+  await pollEditor.getByRole('button', { name: 'Save poll', exact: true }).click();
+  await pollEditor.waitFor({ state: 'hidden' });
+
   const presenterLink = await host.getByRole('link', { name: 'Present', exact: true }).getAttribute('href');
   const moderatorLink = await host.getByRole('link', { name: 'Open moderator view' }).getAttribute('href');
   const presenter = await pageFrom(organizer, presenterLink);
@@ -77,8 +88,9 @@ try {
   if (process.env.PULSE_QR_TEST_IMAGE) await qr.screenshot({ path: process.env.PULSE_QR_TEST_IMAGE });
   const joinLink = await presenter.getByRole('link', { name: /Open the event join page/ }).getAttribute('href');
 
-  await host.getByRole('button', { name: 'Open poll' }).click();
+  await host.locator('.console-poll-row').filter({ hasText: 'What should we focus on next?' }).getByRole('button', { name: 'Open poll' }).click();
   await host.getByRole('button', { name: 'Close poll' }).waitFor();
+  const hostEventUrl = host.url();
   await host.close();
 
   let voteAttempts = 0;
@@ -107,13 +119,30 @@ try {
   await attendee.getByRole('tab', { name: 'Poll' }).press('ArrowRight');
   assert.equal(await attendee.getByRole('tab', { name: /Q&A/ }).getAttribute('aria-selected'), 'true');
   await attendee.getByLabel('Ask a question').fill(question);
+  host = await pageFrom(organizer, hostEventUrl);
+  const prepared = host.locator('.console-poll-row').filter({ hasText: privatePoll });
+  await prepared.getByRole('button', { name: 'Open poll', exact: true }).click();
+  await presenter.getByText(privatePoll, { exact: true }).waitFor();
+  assert.equal(await attendee.getByLabel('Ask a question').inputValue(), question);
   await attendee.getByRole('button', { name: 'Send question' }).click();
   await moderator.getByText(question).waitFor();
   assert.equal(await presenter.getByText(question).count(), 0);
   await moderator.getByRole('button', { name: 'Approve', exact: true }).click();
   await presenter.getByText(question).waitFor();
 
-  host = await pageFrom(organizer, '/');
+  await attendee.getByRole('tab', { name: 'Poll' }).click();
+  const privateAnswer = 'Feedback only the host can read';
+  await attendee.getByLabel('Your answer').fill(privateAnswer);
+  await attendee.getByRole('button', { name: 'Submit response' }).click();
+  await attendee.getByText('Response submitted.', { exact: true }).waitFor();
+  await presenter.locator('.aud-total').getByText('1 response', { exact: true }).waitFor();
+  assert.equal(await presenter.getByText(privateAnswer, { exact: true }).count(), 0);
+  await prepared.getByRole('button', { name: 'View results' }).click();
+  const results = host.getByRole('dialog', { name: 'Poll results' });
+  await results.getByText(privateAnswer, { exact: true }).waitFor();
+  await host.keyboard.press('Escape');
+  await results.waitFor({ state: 'hidden' });
+
   const closeButton = host.getByRole('button', { name: 'Close event', exact: true });
   if (!await closeButton.isVisible()) {
     await host.getByRole('button', { name: 'December all-hands', exact: true }).first().click();
@@ -129,6 +158,7 @@ try {
   const csv = await readFile(await exportFile.path(), 'utf8');
   assert.match(csv, /"Product quality",1/);
   assert.match(csv, /"Faster delivery",0/);
+  assert.ok(csv.includes(privateAnswer));
   assert.deepEqual(pageErrors, []);
   console.log('Passed Chromium workflow with independent host, attendee and moderator sessions.');
 } finally {

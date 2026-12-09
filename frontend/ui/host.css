@@ -242,11 +242,6 @@
 .console-card-content > :last-child { margin-bottom: 0; }
 .console-muted { color: var(--console-muted); font-size: .9rem; line-height: 1.5; }
 .console-subhead { margin: .35rem 0 0; }
-.console-chart { display: grid; gap: .85rem; margin: 1.1rem 0 0; padding: 0; list-style: none; }
-.console-chart-label { display: flex; align-items: baseline; justify-content: space-between; gap: .9rem; margin-bottom: .35rem; font-size: .9rem; overflow-wrap: anywhere; }
-.console-chart-label strong { flex: 0 0 auto; font-size: .8rem; font-variant-numeric: tabular-nums; color: var(--console-muted); }
-.console-chart-track { height: .45rem; border-radius: .3rem; background: var(--surface-muted); overflow: hidden; }
-.console-chart-value { height: 100%; border-radius: inherit; background: var(--chart); }
 .console-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -353,3 +348,18 @@
   .console-end { justify-content: flex-start; }
   .console-card-content, .console-card-header, .console-toolbar { padding-inline: .85rem; }
 }
+
+.console-poll-list { list-style: none; margin: 0; padding: 0; }
+.console-poll-row { display: grid; gap: .75rem; padding: 1rem 1.1rem; }
+.console-poll-row + .console-poll-row { border-top: 1px solid var(--console-line); }
+.console-poll-row[data-state="open"] { background: var(--accent-soft); }
+.console-poll-row:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+.console-poll-row-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .65rem; }
+.console-poll-row h3, .console-poll-title { margin: 0; font-size: 1rem; font-weight: 680; overflow-wrap: anywhere; }
+.console-poll-preview { padding: .8rem 1.1rem 1.1rem; border-top: 1px solid var(--console-line); }
+.console-poll-preview summary { cursor: pointer; font-weight: 650; }
+.console-poll-preview .console-poll-title { margin-block: .8rem .55rem; }
+.console-poll-responses { margin-top: 1rem; }
+.console-poll-responses li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-live-results .aud-results { margin-top: 0; }
+.console-live-results .aud-total:only-child { margin-top: 0; }

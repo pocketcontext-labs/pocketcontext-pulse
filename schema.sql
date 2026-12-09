@@ -12,6 +12,7 @@ CREATE TABLE events (
   revision INTEGER NOT NULL DEFAULT 1,
   version INTEGER NOT NULL DEFAULT 1,
   public_version INTEGER NOT NULL DEFAULT 1,
+  moderator_version INTEGER NOT NULL DEFAULT 1,
   display_epoch INTEGER NOT NULL DEFAULT 1,
   moderator_epoch INTEGER NOT NULL DEFAULT 1,
   moderator_until INTEGER NOT NULL,
@@ -27,41 +28,11 @@ CREATE TABLE code_reservations (
   release_at INTEGER
 ) STRICT;
 
-CREATE TABLE polls (
-  id TEXT PRIMARY KEY,
-  event_id TEXT NOT NULL UNIQUE REFERENCES events(id),
-  question TEXT NOT NULL,
-  visibility TEXT NOT NULL CHECK (visibility IN ('live', 'after-close', 'never')),
-  status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'open', 'closed')),
-  generation INTEGER NOT NULL DEFAULT 0
-) STRICT;
-
-CREATE TABLE options (
-  poll_id TEXT NOT NULL REFERENCES polls(id),
-  id TEXT NOT NULL,
-  label TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  PRIMARY KEY (poll_id, id),
-  UNIQUE (poll_id, position)
-) STRICT;
-
 CREATE TABLE participants (
   event_id TEXT NOT NULL REFERENCES events(id),
   id TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   PRIMARY KEY (event_id, id)
-) STRICT;
-
-CREATE TABLE ballots (
-  event_id TEXT NOT NULL REFERENCES events(id),
-  participant_id TEXT NOT NULL,
-  poll_id TEXT NOT NULL REFERENCES polls(id),
-  option_id TEXT NOT NULL,
-  receipt_id TEXT NOT NULL UNIQUE,
-  generation INTEGER NOT NULL,
-  PRIMARY KEY (poll_id, participant_id),
-  FOREIGN KEY (event_id, participant_id) REFERENCES participants(event_id, id),
-  FOREIGN KEY (poll_id, option_id) REFERENCES options(poll_id, id)
 ) STRICT;
 
 CREATE TABLE questions (

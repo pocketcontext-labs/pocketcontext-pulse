@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useLiveSnapshot } from './client.js';
 import { QRCode } from './qr.jsx';
 import { displayToken } from './audience-storage.js';
-import { AudienceBrand, ConnectionLabel, PollResults } from './audience-shared.jsx';
+import { AudienceBrand, ConnectionLabel } from './audience-shared.jsx';
+import { PollSummary } from './poll-controls.jsx';
 import './audience.css';
 
 const eventId = location.pathname.match(/^\/present\/([\w-]+)\/?$/)?.[1];
@@ -89,16 +90,17 @@ export default function Present() {
 
   const { event, poll, questions } = snapshot;
   const joinUrl = event.joinLink && new URL(`/join/${encodeURIComponent(event.joinLink)}`, location.origin).href;
-  const visible = Number.isInteger(poll.totalVotes);
-  const label = event.status === 'closed' ? 'Event ended' : poll.status === 'open' ? 'Poll open' : poll.status === 'closed' ? 'Poll closed' : 'Waiting for the host';
+  const focused = poll && poll.status !== 'ready';
+  const visible = Number.isInteger(poll?.results?.totalResponses ?? poll?.totalVotes);
+  const label = event.status === 'closed' ? 'Event ended' : poll?.status === 'open' ? 'Poll open' : poll?.status === 'closed' ? 'Poll closed' : 'Waiting for the host';
 
   return <PresenterLayout status={status} view={view} setView={setView}>
     <div className="aud-stage">
       <section className="aud-stage-main" aria-labelledby="aud-stage-title">
-        <div className="aud-stage-event"><p className="eyebrow">{event.title}</p><span className={`aud-pill${poll.status === 'open' ? ' aud-pill--active' : ''}`} role="status">{label}</span></div>
+        <div className="aud-stage-event"><p className="eyebrow">{event.title}</p><span className={`aud-pill${poll?.status === 'open' ? ' aud-pill--active' : ''}`} role="status">{label}</span></div>
         {view === 'poll' ? <>
-          <h1 id="aud-stage-title">{poll.question}</h1>
-          {poll.status === 'ready' ? <p className="aud-stage-note">The poll will appear when the host opens it.</p> : visible ? <PollResults options={poll.options} totalVotes={poll.totalVotes} /> : <p className="aud-stage-note">{poll.visibility === 'after-close' && poll.status === 'open' ? 'Results will be shared after the poll closes.' : 'The host has kept the results private.'}</p>}
+          <h1 id="aud-stage-title">{focused ? poll.question : label}</h1>
+          {!focused ? event.status !== 'closed' && <p className="aud-stage-note">The poll will appear when the host opens it.</p> : visible ? <PollSummary poll={poll} /> : <p className="aud-stage-note">{poll.visibility === 'after-close' && poll.status === 'open' ? 'Results will be shared after the poll closes.' : 'The host has kept the results private.'}</p>}
           {questions.length > 0 && <PresenterQuestionList questions={questions} view={view} />}
         </> : <><h1 id="aud-stage-title">Questions from the room</h1><PresenterQuestionList questions={questions} view={view} /></>}
       </section>

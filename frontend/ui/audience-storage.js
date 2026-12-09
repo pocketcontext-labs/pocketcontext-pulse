@@ -68,3 +68,8 @@ export function displayToken(eventId) {
     return fromLink;
   }
 }
+
+export function matchesPoll(vote, poll) {
+  if (!vote || !poll || vote.generation !== poll.generation) return false;
+  return vote.pollId ? vote.pollId === poll.id : Boolean(poll.options?.some(option => option.id === vote.optionId));
+}

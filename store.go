@@ -23,6 +23,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed poll_schema.sql
+var pollSchema string
+
 type object map[string]any
 type failure struct {
 	status int
@@ -153,9 +156,12 @@ func openStore(path string) (s *store) {
 		switch q.one("PRAGMA user_version")["user_version"] {
 		case int64(0):
 			q.exec(schema)
+			q.exec(pollSchema)
 			q.exec("INSERT INTO installation VALUES (1, ?)", nonce(32))
-			q.exec("PRAGMA user_version = 1")
+			q.exec("PRAGMA user_version = 2")
 		case int64(1):
+			q.migratePolls()
+		case int64(2):
 		default:
 			panic("unsupported Pulse database version")
 		}
@@ -205,7 +211,6 @@ func (q query) event(id string) object {
 	}
 	return event
 }
-func (q query) poll(id string) object { return q.one("SELECT * FROM polls WHERE event_id=?", id) }
 func (q query) roleToken(event object, role string) string {
 	return sign([]byte(q.secret), fmt.Sprintf("%s:%s:%d", event["id"], role, event[role+"_epoch"]))
 }
@@ -244,36 +249,25 @@ func (q query) participant(id, token string) string {
 }
 func (q query) record(id, kind, resource, role string, public, revision bool) {
 	row := q.one(`UPDATE events SET version=version+1,public_version=public_version+?,
- revision=revision+? WHERE id=? RETURNING version,public_version`, public, revision, id)
+ moderator_version=moderator_version+?, revision=revision+? WHERE id=? RETURNING version,public_version`,
+		public, public || kind != "vote_accepted", revision, id)
 	q.exec("INSERT INTO outbox VALUES (?,?,?,?,?,?,?)", id, row["version"], row["public_version"], kind, resource, role, stamp(time.Now()))
 }
 func (q query) create(body object) object {
 	title := input(body["title"], "Event title", 120)
-	question := input(body["question"], "Poll question", 240)
 	requestID := input(body["requestId"], "Request ID", 128)
-	options, ok := body["options"].([]any)
-	if !ok || len(options) < 2 || len(options) > 10 {
-		fail(400, "INVALID_INPUT", "Provide 2 to 10 answer choices.")
+	signature := digest(title)
+	var initial *pollDefinition
+	_, hasQuestion := body["question"]
+	_, hasOptions := body["options"]
+	if hasQuestion || hasOptions {
+		// This endpoint retains the original optional first-poll payload.
+		body["type"] = "multiple_choice"
+		delete(body, "settings")
+		definition := parsePoll(body)
+		initial = &definition
+		signature = digest(title, definition.question, definition.labels, definition.visibility)
 	}
-	seen := map[string]bool{}
-	labels := make([]string, len(options))
-	for i, value := range options {
-		label := input(value, "Answer choice", 100)
-		folded := strings.ToLower(label)
-		if seen[folded] {
-			fail(400, "INVALID_INPUT", "Provide distinct answer choices.")
-		}
-		seen[folded] = true
-		labels[i] = label
-	}
-	visibility := body["visibility"]
-	if _, ok := body["visibility"]; !ok {
-		visibility = "live"
-	}
-	if visibility != "live" && visibility != "after-close" && visibility != "never" {
-		fail(400, "INVALID_INPUT", "Choose a supported results visibility.")
-	}
-	signature := digest(title, question, labels, visibility)
 	previous := q.one("SELECT id,create_digest FROM events WHERE create_request=?", requestID)
 	if previous != nil {
 		if previous["create_digest"] != signature {
@@ -296,13 +290,12 @@ func (q query) create(body object) object {
 	if code == "" {
 		fail(503, "CODE_UNAVAILABLE", "A join code is temporarily unavailable.")
 	}
-	id, pollID := uuid(), uuid()
+	id := uuid()
 	q.exec(`INSERT INTO events (id,title,code,join_link,moderator_until,create_request,create_digest,created_at)
  VALUES (?,?,?,?,?,?,?,?)`, id, title, code, nonce(32), now.Add(24*time.Hour).UnixMilli(), requestID, signature, stamp(now))
 	q.exec("INSERT INTO code_reservations (code,event_id) VALUES (?,?)", code, id)
-	q.exec("INSERT INTO polls (id,event_id,question,visibility) VALUES (?,?,?,?)", pollID, id, question, visibility)
-	for i, label := range labels {
-		q.exec("INSERT INTO options VALUES (?,?,?,?)", pollID, uuid(), label, i)
+	if initial != nil {
+		q.addPoll(id, *initial)
 	}
 	q.exec("INSERT INTO outbox VALUES (?,1,1,'event_created',?,'host',?)", id, id, stamp(now))
 	return q.snapshot(id, "host", "")
@@ -335,49 +328,6 @@ func (q query) join(body object) object {
 	}
 	return object{"eventId": id, "token": token, "snapshot": q.snapshot(id, "participant", participant)}
 }
-func (q query) options(poll any, counts bool) []object {
-	if !counts {
-		return q.rows("SELECT id,label FROM options WHERE poll_id=? ORDER BY position", poll)
-	}
-	return q.rows(`SELECT o.id,o.label,count(b.receipt_id) AS count FROM options o
- LEFT JOIN ballots b ON b.poll_id=o.poll_id AND b.option_id=o.id
- WHERE o.poll_id=? GROUP BY o.id,o.label,o.position ORDER BY o.position`, poll)
-}
-func (q query) snapshot(id, role, participant string) object {
-	event, poll := q.event(id), q.poll(id)
-	visibility := poll["visibility"]
-	counts := role == "host" || visibility == "live" || (visibility == "after-close" && poll["status"] == "closed")
-	version := number(event["version"])
-	if publicRole(role) {
-		version = number(event["public_version"])
-	}
-	if role == "moderator" && visibility != "live" {
-		version -= number(q.one("SELECT count(*) AS count FROM ballots WHERE poll_id=?", poll["id"])["count"])
-	}
-	options := q.options(poll["id"], counts)
-	view := object{"id": poll["id"], "question": poll["question"], "options": options, "visibility": visibility, "status": poll["status"], "generation": poll["generation"]}
-	if counts {
-		var votes int64
-		for _, option := range options {
-			votes += number(option["count"])
-		}
-		view["totalVotes"] = votes
-	}
-	where := "WHERE event_id=?"
-	if publicRole(role) {
-		where += " AND status='approved'"
-	}
-	questions := q.rows("SELECT id,text,status,created_at AS createdAt FROM questions "+where+" ORDER BY created_at,id", id)
-	result := object{"version": version, "event": q.summary(event, role), "poll": view, "questions": questions}
-	if role == "participant" {
-		ballot := q.one("SELECT option_id FROM ballots WHERE poll_id=? AND participant_id=?", poll["id"], participant)
-		if ballot != nil {
-			result["myVote"] = object{"optionId": ballot["option_id"], "generation": poll["generation"]}
-		}
-	}
-	return result
-}
-
 func (q query) command(id, role string, body object) object {
 	action := str(body["action"])
 	review := action == "approve_question" || action == "dismiss_question" || action == "restore_question"
@@ -403,7 +353,7 @@ func (q query) command(id, role string, body object) object {
 		if review {
 			q.review(id, action, role, body["questionId"])
 		} else {
-			q.pollCommand(id, action)
+			q.pollCommand(id, action, body)
 		}
 	}
 	return q.snapshot(id, role, "")
@@ -436,37 +386,6 @@ func (q query) review(id, action, role string, value any) {
 	q.exec("UPDATE questions SET status=? WHERE id=? AND event_id=?", next, questionID, id)
 	q.record(id, action, questionID, role, old == "approved" || next == "approved", true)
 }
-func (q query) pollCommand(id, action string) {
-	poll := q.poll(id)
-	pollID := str(poll["id"])
-	resource := pollID
-	switch action {
-	case "open_poll", "reopen_poll":
-		required := "ready"
-		if action == "reopen_poll" {
-			required = "closed"
-		}
-		if poll["status"] != required {
-			transition("This poll cannot open from its current state.")
-		}
-		q.exec("UPDATE polls SET status='open',generation=generation+1 WHERE id=?", pollID)
-		q.exec("UPDATE events SET status='live' WHERE id=?", id)
-	case "close_poll":
-		if poll["status"] != "open" {
-			transition("Only an open poll can be closed.")
-		}
-		q.exec("UPDATE polls SET status='closed' WHERE id=?", pollID)
-	case "close_event":
-		now := time.Now()
-		q.exec("UPDATE polls SET status='closed' WHERE id=?", pollID)
-		q.exec("UPDATE events SET status='closed',closed_at=? WHERE id=?", stamp(now), id)
-		q.exec("UPDATE code_reservations SET release_at=? WHERE event_id=?", now.Add(15*time.Minute).UnixMilli(), id)
-		resource = id
-	default:
-		fail(400, "INVALID_INPUT", "Unknown event command.")
-	}
-	q.record(id, action, resource, "host", true, true)
-}
 func (q query) receipt(id, participant, operation, requestID, signature string, accept func() object) object {
 	event := q.event(id)
 	existing := q.one(`SELECT digest,payload FROM receipts
@@ -485,35 +404,6 @@ func (q query) receipt(id, participant, operation, requestID, signature string, 
 	result := accept()
 	q.exec("INSERT INTO receipts VALUES (?,?,?,?,?,?)", id, participant, operation, requestID, signature, encode(result))
 	return result
-}
-func (q query) vote(id, participant string, body object) object {
-	option := input(body["optionId"], "Option ID", 128)
-	requestID := input(body["requestId"], "Request ID", 128)
-	generation := positive(body["generation"], "Include the open poll generation.")
-	return q.receipt(id, participant, "vote", requestID, digest(option, generation), func() object {
-		poll := q.poll(id)
-		if poll["status"] != "open" {
-			fail(409, "POLL_CLOSED", "This poll is closed.")
-		}
-		if poll["generation"] != generation {
-			fail(409, "STALE_GENERATION", "This submission is for an earlier opening of the poll.")
-		}
-		pollID := poll["id"]
-		if q.one("SELECT 1 FROM options WHERE poll_id=? AND id=?", pollID, option) == nil {
-			fail(400, "INVALID_INPUT", "Choose an answer from the current poll.")
-		}
-		previous := q.one("SELECT option_id,receipt_id,generation FROM ballots WHERE poll_id=? AND participant_id=?", pollID, participant)
-		if previous != nil {
-			if previous["option_id"] != option {
-				fail(409, "ALREADY_VOTED", "Your vote is already recorded.")
-			}
-			return object{"id": previous["receipt_id"], "status": "accepted", "optionId": option, "generation": previous["generation"]}
-		}
-		receiptID := uuid()
-		q.exec("INSERT INTO ballots VALUES (?,?,?,?,?,?)", id, participant, pollID, option, receiptID, generation)
-		q.record(id, "vote_accepted", str(pollID), "participant", poll["visibility"] == "live", false)
-		return object{"id": receiptID, "status": "accepted", "optionId": option, "generation": generation}
-	})
 }
 func (q query) ask(id, participant string, body object) object {
 	question := input(body["text"], "Question", 500)
@@ -537,17 +427,4 @@ func csvCell(value any) string {
 		raw = "'" + raw
 	}
 	return `"` + strings.ReplaceAll(raw, `"`, `""`) + `"`
-}
-func (q query) report(id string) string {
-	event := q.event(id)
-	if event["status"] != "closed" {
-		fail(409, "EVENT_OPEN", "Close the event before exporting its final results.")
-	}
-	poll := q.poll(id)
-	var csv strings.Builder
-	csv.WriteString("event,poll,option,votes\r\n")
-	for _, row := range q.options(poll["id"], true) {
-		fmt.Fprintf(&csv, "%s,%s,%s,%d\r\n", csvCell(event["title"]), csvCell(poll["question"]), csvCell(row["label"]), row["count"])
-	}
-	return csv.String()
 }

@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@ui-sdk/react/button';
 import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
-import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
 import { Textarea } from '@ui-sdk/react/textarea';
 import { api, eventPath, useLiveSnapshot } from './client.js';
-import { activeEntry, loadQueue, resumeToken, saveParticipant, saveQueue, setActiveEntry } from './audience-storage.js';
-import { AudienceBrand, ConnectionLabel, LockIcon, PollResults } from './audience-shared.jsx';
+import { activeEntry, loadQueue, resumeToken, saveParticipant, saveQueue, setActiveEntry, matchesPoll } from './audience-storage.js';
+import { AudienceBrand, ConnectionLabel, LockIcon } from './audience-shared.jsx';
+import { PollControl, PollSummary, pollAnswer } from './poll-controls.jsx';
 import './audience.css';
 
 const MAX_QUESTION_LENGTH = 500;
@@ -35,7 +35,7 @@ function JoinScreen({ onJoin, error, busy, onClearError, code, setCode }) {
             <Button type="submit" className="button button--primary aud-join-button" disabled={busy || code.length !== 6}>{busy ? 'Joining…' : 'Join event'} <span aria-hidden="true">↗</span></Button>
             {entryLink && error && <Button type="button" className="button button--quiet aud-retry-link" onClick={() => onJoin({ link: entryLink })}>Retry event link</Button>}
           </form>}
-        <div className="aud-privacy-note"><LockIcon /> Your vote and questions are anonymous.</div>
+        <div className="aud-privacy-note"><LockIcon /> Audience Q&A is anonymous.</div>
       </section>
     </div>
   </main>;
@@ -43,36 +43,46 @@ function JoinScreen({ onJoin, error, busy, onClearError, code, setCode }) {
 
 function PollPanel({ snapshot, queue, acknowledged, onVote, notices }) {
   const { event, poll, myVote } = snapshot;
-  const [selectedId, setSelectedId] = useState(null);
+  const [value, setValue] = useState(null);
   const heading = useRef(null);
-  const queuedVote = queue.find(item => item.kind === 'vote' && item.generation === poll.generation);
-  const voted = myVote ?? acknowledged;
-  const canVote = poll.status === 'open' && event.status !== 'closed' && !voted && !queuedVote;
-  const visible = Number.isInteger(poll.totalVotes);
-  const stateLabel = event.status === 'closed' ? 'Event ended' : poll.status === 'open' ? 'Poll open' : poll.status === 'closed' ? 'Poll closed' : 'Waiting for host';
+  const ended = event.status === 'closed';
+  const focused = poll && poll.status !== 'ready';
+  if (!focused) return <section id="aud-poll-panel" className="card aud-content-card" aria-labelledby="aud-poll-title">
+    <div className="aud-content-top"><span className="eyebrow">Poll</span></div>
+    <h2 id="aud-poll-title">{ended ? 'Event ended' : 'Waiting for the host'}</h2>
+    {!ended && <p className="aud-empty">The poll will appear when the host opens it.</p>}
+  </section>;
+
+  const queuedVote = queue.find(item => item.kind === 'vote' && matchesPoll(item, poll));
+  const voted = myVote ?? (matchesPoll(acknowledged, poll) ? acknowledged : null);
+  const message = matchesPoll(notices, poll) ? notices : null;
+  const canVote = poll.status === 'open' && !ended && !voted && !queuedVote;
+  const visible = Number.isInteger(poll.results?.totalResponses ?? poll.totalVotes);
+  const stateLabel = ended ? 'Event ended' : poll.status === 'open' ? 'Poll open' : 'Poll closed';
+  const answer = pollAnswer(poll, value);
+  const privateAnswer = ['short_text', 'long_text', 'email'].includes(poll.type);
 
   return <section id="aud-poll-panel" className="card aud-content-card" aria-labelledby="aud-poll-title">
     <div className="aud-content-top"><span className="eyebrow">Poll</span><span className={`aud-pill${canVote ? ' aud-pill--active' : ''}`} role="status">{stateLabel}</span></div>
     <h2 id="aud-poll-title" ref={heading} tabIndex={-1}>{poll.question}</h2>
-    {canVote && <form onSubmit={formEvent => { formEvent.preventDefault(); if (selectedId) { heading.current?.focus(); onVote(selectedId, poll.generation); } }}>
-      <Field>
-        <FieldLabel className="aud-option-label">Choose one answer</FieldLabel>
-        <RadioGroup className="aud-options" name="choice" value={selectedId} onValueChange={setSelectedId}>
-          {poll.options.map(option => <label key={option.id} className="aud-option">
-            <Radio value={option.id}><RadioIndicator /></Radio>
-            <span>{option.label}</span>
-          </label>)}
-        </RadioGroup>
-      </Field>
-      <Button type="submit" className="button button--primary aud-submit" disabled={!selectedId}>Submit vote</Button>
+    {canVote && <form onSubmit={formEvent => {
+      formEvent.preventDefault();
+      if (answer !== undefined) {
+        heading.current?.focus();
+        setValue(null);
+        onVote({ pollId: poll.id, generation: poll.generation, answer });
+      }
+    }}>
+      <PollControl poll={poll} value={value} onValueChange={setValue} />
+      {privateAnswer && <p className="aud-field-help">The host can read your response. Shared results only show the response count.</p>}
+      <Button type="submit" className="button button--primary aud-submit" disabled={answer === undefined}>{privateAnswer ? 'Submit response' : 'Submit vote'}</Button>
     </form>}
     {queuedVote && <p className="aud-feedback" role="status">Vote pending. Pulse will retry when you reconnect.</p>}
-    {voted && <p className="aud-feedback" role="status">Vote submitted.</p>}
-    {notices?.text && <p className={notices.error ? 'aud-error' : 'aud-feedback'} role={notices.error ? 'alert' : 'status'}>{notices.text}</p>}
-    {poll.status === 'ready' && <p className="aud-empty">You can vote when the host opens the poll.</p>}
-    {visible && poll.status !== 'ready' && !canVote && <PollResults options={poll.options} totalVotes={poll.totalVotes} selectedId={voted?.optionId} />}
-    {!visible && poll.status !== 'ready' && !canVote && <p className="aud-empty">{poll.visibility === 'after-close' && poll.status === 'open' ? 'The results will be shared after the poll closes.' : 'The results are private.'}</p>}
-    <p className="aud-privacy-note"><LockIcon /> Your vote is anonymous.</p>
+    {voted && <p className="aud-feedback" role="status">{privateAnswer ? 'Response submitted.' : 'Vote submitted.'}</p>}
+    {message?.text && <p className={message.error ? 'aud-error' : 'aud-feedback'} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+    {visible && !canVote && <PollSummary poll={poll} selected={voted?.answer ?? voted?.optionId} />}
+    {!visible && !canVote && <p className="aud-empty">{poll.visibility === 'after-close' && poll.status === 'open' ? 'The results will be shared after the poll closes.' : 'The results are private.'}</p>}
+    {!privateAnswer && <p className="aud-privacy-note"><LockIcon /> Your vote is anonymous.</p>}
   </section>;
 }
 
@@ -97,12 +107,16 @@ function QuestionPanel({ snapshot, queue, onQuestion, notices }) {
   </section>;
 }
 
+function voteScope({ pollId, optionId, generation }) {
+  return { pollId, optionId, generation };
+}
+
 function Participant({ session, onLeave }) {
   const { eventId, token } = session;
   const [snapshot, setSnapshot] = useState(session.snapshot);
   const [queue, setQueue] = useState(() => loadQueue(eventId));
   const [notice, setNotice] = useState({});
-  const [acknowledged, setAcknowledged] = useState(null);
+  const [acknowledged, setAcknowledged] = useState({});
   const [connectionError, setConnectionError] = useState('');
   const [retry, setRetry] = useState(0);
   const eventHeading = useRef(null);
@@ -137,12 +151,13 @@ function Participant({ session, onLeave }) {
       const next = remaining.length ? remaining : queue.filter(queued => queued.requestId !== item.requestId);
       saveQueue(eventId, next);
       setQueue(next);
-      setNotice(previous => ({ ...previous, [kind]: message }));
+      setNotice(previous => ({ ...previous, [kind]: kind === 'vote' && message ? { ...voteScope(item), ...message } : message }));
     };
     api(eventPath(eventId, kind === 'vote' ? '/votes' : '/questions'), request).then(receipt => {
       if (controller.signal.aborted) return;
       if (kind === 'vote') {
-        setAcknowledged({ optionId: receipt.optionId, generation: receipt.generation });
+        const scope = voteScope(item);
+        setAcknowledged(previous => ({ ...previous, [scope.pollId ?? scope.optionId]: { ...scope, ...receipt } }));
         finish(null);
       } else {
         finish({ text: receipt.status === 'approved' ? 'Question published.' : 'Question received and awaiting review.' });
@@ -165,6 +180,9 @@ function Participant({ session, onLeave }) {
     setQueue(next);
   };
 
+  const poll = snapshot.poll;
+  const voteReceipt = poll && (acknowledged[poll.id] ?? poll.options?.map(option => acknowledged[option.id]).find(Boolean));
+
   return <main className="aud-participant">
     <header className="aud-participant-head"><AudienceBrand /><div className="aud-head-tools"><ConnectionLabel status={liveStatus} /><ThemeToggle /></div></header>
     <div className="aud-participant-body">
@@ -174,7 +192,7 @@ function Participant({ session, onLeave }) {
           <TabsTab value="poll">Poll</TabsTab>
           <TabsTab value="questions">Q&amp;A <span>{snapshot.questions.length}</span></TabsTab>
         </TabsList>
-        <TabsPanel value="poll" keepMounted><PollPanel key={snapshot.poll.generation} snapshot={snapshot} queue={queue} acknowledged={acknowledged} notices={notice.vote} onVote={(optionId, generation) => add({ kind: 'vote', optionId, generation })} /></TabsPanel>
+        <TabsPanel value="poll" keepMounted><PollPanel key={poll ? `${poll.id}:${poll.generation}` : 'waiting'} snapshot={snapshot} queue={queue} acknowledged={voteReceipt} notices={notice.vote} onVote={vote => add({ kind: 'vote', ...vote })} /></TabsPanel>
         <TabsPanel value="questions" keepMounted><QuestionPanel snapshot={snapshot} queue={queue} notices={notice.question} onQuestion={text => add({ kind: 'question', text })} /></TabsPanel>
       </Tabs>}
     </div>

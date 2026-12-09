@@ -105,14 +105,15 @@ export function useConsoleEvent({ eventId, role = 'host', token, initialSnapshot
 
   const connection = useLiveSnapshot({ eventId, ...access, onSnapshot: accept, onError: readFailed });
 
-  async function command(action, questionId) {
+  async function command(action, fields) {
     if (!snapshot || commandInFlight.current) return false;
     commandInFlight.current = true;
     setBusy(true);
     setError('');
     try {
+      const payload = typeof fields === 'string' ? { questionId: fields } : fields;
       const next = await api(eventPath(eventId, '/commands'), {
-        ...access, method: 'POST', body: { action, expectedRevision: snapshot.event.revision, ...(questionId ? { questionId } : {}) },
+        ...access, method: 'POST', body: { ...payload, action, expectedRevision: snapshot.event.revision },
       });
       accept(next);
       return true;
