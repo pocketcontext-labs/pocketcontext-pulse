@@ -149,8 +149,8 @@ export function useLiveSnapshot({ eventId, role, token, onSnapshot, onError }) {
             setStatus('live');
           }
         });
-      } catch (error) {
-        if (controller.signal.aborted || terminal(error)) return;
+      } catch {
+        if (controller.signal.aborted) return;
       }
       if (controller.signal.aborted) return;
       setStatus(navigator.onLine ? 'reconnecting' : 'offline');

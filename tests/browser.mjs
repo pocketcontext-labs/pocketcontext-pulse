@@ -31,7 +31,7 @@ try {
   const guest = await newBrowserSession({ width: 320, height: 720 });
   const moderatorSession = await newBrowserSession({ width: 1000, height: 850 });
   let host = await pageFrom(organizer, '/');
-  await host.getByLabel('Host access key').fill(hostKey);
+  await host.getByLabel('Host password').fill(hostKey);
   await host.getByRole('button', { name: 'Sign in', exact: true }).click();
   const newEvent = host.getByRole('button', { name: 'New event' });
   await newEvent.press('Enter');
@@ -150,7 +150,7 @@ try {
   await closeButton.click();
   const confirmation = host.getByRole('alertdialog', { name: 'Close this event?' });
   await confirmation.getByRole('button', { name: 'Close event and finish' }).click();
-  const download = host.getByRole('link', { name: 'Download CSV' });
+  const download = host.getByRole('button', { name: 'Download CSV' });
   await download.waitFor();
   const downloaded = host.waitForEvent('download');
   await download.click();

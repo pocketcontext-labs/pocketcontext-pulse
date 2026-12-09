@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPulseServer } from './runtime.mjs';
+import { createPulseServer, eventHeaders as auth } from './runtime.mjs';
 import { connect, exchange, untilData } from './http.mjs';
 
 const hostKey = 'prepared-polls-test-key';
-const auth = (role, token) => ({ 'x-pulse-role': role, authorization: `Bearer ${token}` });
 
 test('prepared questions switch atomically, isolate answers and keep Q&A available', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'pulse-prepared-'));
@@ -19,8 +18,7 @@ test('prepared questions switch atomically, isolate answers and keep Q&A availab
   });
   const request = (...args) => exchange(app.server, ...args);
   const post = (path, body, headers) => request(path, { method: 'POST', body, headers });
-  const login = await post('/api/host/login', { key: hostKey });
-  const host = { cookie: login.headers['set-cookie'].split(';')[0] };
+  const { host } = app;
   const creation = await post('/api/events', { title: 'Prepared polls', requestId: 'event' }, host);
   assert.equal(creation.status, 201, creation.text());
   let state = creation.json();
@@ -56,7 +54,7 @@ test('prepared questions switch atomically, isolate answers and keep Q&A availab
   const waiting = await snapshot(display);
   assert.equal(waiting.json().poll, null);
   assert.doesNotMatch(waiting.text(), /Prepared [0-8]/);
-  const stream = connect(app.server, `${base}/stream?role=display&token=${creation.json().event.displayToken}`);
+  const stream = connect(app.server, `${base}/stream`, { headers: display });
   t.after(() => stream.destroy());
   assert.doesNotMatch((await untilData(stream, response => response?.text().includes('event: snapshot'))).text(), /Prepared [0-8]/);
 

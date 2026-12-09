@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPulseServer } from './runtime.mjs';
+import { createPulseServer, eventHeaders as auth } from './runtime.mjs';
 import { connect, exchange, untilData } from './http.mjs';
 
 const hostKey = 'foundation-test-host-key';
-const auth = (role, token) => ({ 'x-pulse-role': role, authorization: `Bearer ${token}` });
 const post = (body, headers) => ({ method: 'POST', body, headers });
 const eventInput = {
   title: 'Engineering all-hands',
@@ -28,10 +27,8 @@ test('a participant votes, a moderator approves, and the presenter and CSV agree
   });
 
   assert.equal((await request('/api/events')).status, 401);
-  assert.equal((await request('/api/host/login', post({ key: hostKey }, { origin: 'https://other.example' }))).status, 403);
-  const login = await request('/api/host/login', post({ key: hostKey }));
-  assert.equal(login.status, 200);
-  const host = { cookie: login.headers['set-cookie'].split(';')[0] };
+  assert.equal((await request('/api/join', post({ code: '000000' }, { origin: 'https://other.example' }))).status, 403);
+  const { host } = app;
   const creation = await request('/api/events', post(eventInput, host));
   assert.equal(creation.status, 201);
   const { event, poll } = creation.json();
@@ -47,13 +44,13 @@ test('a participant votes, a moderator approves, and the presenter and CSV agree
   const participant = auth('participant', attendee.token);
   const moderator = auth('moderator', event.moderatorToken);
   const display = auth('display', event.displayToken);
-  const displayStream = connect(app.server, `${path}/stream?role=display&token=${event.displayToken}`);
+  const displayStream = connect(app.server, `${path}/stream`, { headers: display });
   t.after(() => displayStream.destroy());
 
   const initial = await untilData(displayStream, response => response?.text().includes('event: snapshot'));
   assert.equal(initial.status, 200);
   assert.doesNotMatch(initial.text(), /moderatorToken|displayToken/);
-  const badStream = await request(`${path}/stream?role=moderator&token=${event.displayToken}`);
+  const badStream = await request(`${path}/stream`, { headers: auth('moderator', event.displayToken) });
   assert.equal(badStream.status, 401);
   assert.equal((await request(reportPath, { headers: display })).status, 403);
   assert.equal((await request(reportPath, { headers: host })).status, 409);
@@ -107,8 +104,7 @@ test('hidden results remain absent from attendee and presenter projections', asy
   const app = await createPulseServer({ dbPath: ':memory:', hostKey });
   t.after(() => app.close());
   const request = (...args) => exchange(app.server, ...args);
-  const login = await request('/api/host/login', post({ key: hostKey }));
-  const host = { cookie: login.headers['set-cookie'].split(';')[0] };
+  const { host } = app;
   const { event, poll } = (await request('/api/events', post({ ...eventInput, visibility: 'after-close' }, host))).json();
   const path = `/api/events/${event.id}`;
   const participant = (await request('/api/join', post({ code: event.code }))).json();
@@ -141,8 +137,7 @@ test('concurrent retries accept one ballot and rotating the display credential c
   const app = await createPulseServer({ dbPath: ':memory:', hostKey });
   t.after(() => app.close());
   const request = (...args) => exchange(app.server, ...args);
-  const login = await request('/api/host/login', post({ key: hostKey }));
-  const host = { cookie: login.headers['set-cookie'].split(';')[0] };
+  const { host } = app;
   const { event, poll } = (await request('/api/events', post(eventInput, host))).json();
   const path = `/api/events/${event.id}`;
   const attendee = (await request('/api/join', post({ code: event.code }))).json();
@@ -154,7 +149,7 @@ test('concurrent retries accept one ballot and rotating the display credential c
   assert.ok(replies.every(reply => reply.status === 200));
   assert.equal(new Set(replies.map(reply => reply.json().id)).size, 1);
 
-  const stream = connect(app.server, `${path}/stream?role=display&token=${event.displayToken}`);
+  const stream = connect(app.server, `${path}/stream`, { headers: auth('display', event.displayToken) });
   t.after(() => stream.destroy());
   await untilData(stream, response => response?.text().includes('"totalVotes":1'));
   const rotated = await request(`${path}/commands`,

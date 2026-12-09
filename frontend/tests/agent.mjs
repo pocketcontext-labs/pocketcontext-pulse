@@ -18,6 +18,7 @@ try {
   const owner = { token: 'test-owner', record: { collectionName: 'users', id: 'local-owner' } };
   await page.addInitScript(session => localStorage.setItem('pulse.reader.auth', JSON.stringify(session)), owner);
   await page.route('**/api/collections/users/auth-refresh', route => route.fulfill({ json: owner }));
+  await page.route('**/api/events/event-1/stream', route => route.abort());
   await page.route('**/api/events', route => route.fulfill({ json: { events: [event] } }));
   await page.route('**/api/events/event-1/snapshot', route => route.fulfill({ json: {
     event, version: 1, poll: null, polls: [], questions: [],
