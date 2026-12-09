@@ -5,7 +5,7 @@
 //
 //	go run internal/pulseruntime/testdata/gen_fixtures.go
 //
-// from the worktree root (requires modernc.org/sqlite, already in go.mod).
+// from the worktree root (requires github.com/mattn/go-sqlite3, already in go.mod).
 // Outputs are written to the same testdata/ directory:
 //   - v1_fixture.sqlite   — Go/Node v1 schema (single-poll, option_id ballots)
 //   - v2_fixture.sqlite   — Go v2 schema (multi-poll, typed-answer ballots)
@@ -29,7 +29,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 // ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ func randomCode() string {
 
 func openDB(path string) *sql.DB {
 	os.Remove(path)
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite3", path)
 	must(err)
 	_, err = db.Exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
 	must(err)
@@ -630,14 +630,14 @@ func buildLiveEvent(db *sql.DB) {
 		hashStr(encodeJSON([]any{poll1, int64(1), 3.5})),
 		encodeJSON(map[string]any{"id": r1, "status": "accepted", "generation": int64(1), "pollId": poll1, "answer": 3.5}))
 
-	// Pre-upgrade receipt: participant[2] voted on a previous opening (generation=0)
-	// using the legacy format. This exercises stale-generation rejection on import.
+	// Pre-upgrade receipt: participant[2] voted on a previous opening (generation=1)
+	// using the legacy format. A replay must survive a change in the focused poll.
 	legacyOptID := uuidStr() // hypothetical legacy option that no longer exists
 	preUpgradeReceiptID := uuidStr()
 	exec(db, "INSERT INTO receipts VALUES (?,?,?,?,?,?)", eventID, participants[2], "vote", uuidStr(),
-		hashStr(encodeJSON([]any{legacyOptID, int64(0)})), // legacy digest format: (optionId, generation)
+		hashStr(encodeJSON([]any{legacyOptID, int64(1)})), // legacy digest format: (optionId, generation)
 		encodeJSON(map[string]any{
-			"id": preUpgradeReceiptID, "status": "accepted", "generation": int64(0),
+			"id": preUpgradeReceiptID, "status": "accepted", "generation": int64(1),
 			"optionId": legacyOptID, // legacy receipt format preserved
 		}))
 

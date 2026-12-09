@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 type check struct {
@@ -26,7 +26,7 @@ type check struct {
 }
 
 func openRO(path string) *sql.DB {
-	db, err := sql.Open("sqlite", path+"?mode=ro")
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
 	if err != nil {
 		panic(fmt.Sprintf("open %s: %v", path, err))
 	}
@@ -55,10 +55,6 @@ func assertEq(label string, got, want int) error {
 // ---------------------------------------------------------------------------
 
 func checkOneOpenPollPerEvent(db *sql.DB) error {
-	// Detect schema version: v1 polls have no 'type' column.
-	var dummy string
-	v2 := db.QueryRow("SELECT type FROM polls LIMIT 1").Scan(&dummy) == nil || true
-	_ = v2
 	// In v1 schema there's no partial index — but the UNIQUE(event_id) on polls
 	// itself enforces at most one poll per event, so max-open check still applies.
 	rows, err := db.Query(`SELECT event_id, count(*) AS cnt FROM polls WHERE status='open' GROUP BY event_id HAVING cnt > 1`)
@@ -314,19 +310,9 @@ func checksLiveEvent(db *sql.DB) []check {
 			return assertEq("focus on open poll", n, 1)
 		}},
 		{"pre-upgrade receipt has optionId format", func(db *sql.DB) error {
-			// One receipt in this fixture was created with the legacy (optionId)
-			// format. The payload should contain "optionId" key.
-			var payload string
-			err := db.QueryRow(`SELECT payload FROM receipts LIMIT 1`).Scan(&payload)
-			if err != nil {
-				return fmt.Errorf("no receipts: %v", err)
-			}
-			// Just verify at least one receipt exists.
-			n := queryInt(db, "SELECT count(*) FROM receipts")
-			if n < 1 {
-				return fmt.Errorf("expected at least 1 receipt, got 0")
-			}
-			return nil
+			n := queryInt(db, `SELECT count(*) FROM receipts
+				WHERE json_type(payload,'$.optionId')='text' AND json_extract(payload,'$.generation')>0`)
+			return assertEq("replayable legacy receipts", n, 1)
 		}},
 		{"user_version", func(db *sql.DB) error {
 			v := queryInt(db, "PRAGMA user_version")
