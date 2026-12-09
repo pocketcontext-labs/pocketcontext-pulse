@@ -15,7 +15,9 @@ try {
   browser = await chromium.launch({ executablePath: process.env.PULSE_CHROMIUM_EXECUTABLE });
   const page = await browser.newPage();
   const event = { id: 'event-1', title: 'Quarterly all-hands', code: '123456', status: 'ready', revision: 1 };
-  await page.route('**/api/host/session', route => route.fulfill({ json: { role: 'host' } }));
+  const owner = { token: 'test-owner', record: { collectionName: 'users', id: 'local-owner' } };
+  await page.addInitScript(session => localStorage.setItem('pulse.reader.auth', JSON.stringify(session)), owner);
+  await page.route('**/api/collections/users/auth-refresh', route => route.fulfill({ json: owner }));
   await page.route('**/api/events', route => route.fulfill({ json: { events: [event] } }));
   await page.route('**/api/events/event-1/snapshot', route => route.fulfill({ json: {
     event, version: 1, poll: null, polls: [], questions: [],
