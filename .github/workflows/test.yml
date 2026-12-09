@@ -42,4 +42,5 @@ jobs:
       - name: Run four-screen and ui-sdk workflows
         run: |
           node tests/browser.mjs
+          PULSE_BROWSER_PROXY=1 node tests/browser.mjs
           node frontend/tests/agent.mjs
