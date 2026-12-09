@@ -1,6 +1,6 @@
 # Pulse in Go
 
-Pulse is a single-binary app for live polling and moderated audience Q&A. The Go server embeds four Vite, React 19 and ui-sdk screens: host, attendee, moderator and presenter. SQLite stores prepared polls, responses, audience questions and the event log.
+Pulse is a single-binary app for live polling and moderated audience Q&A. The Go server embeds four Vite, React 19 and ui-sdk screens for hosts, attendees, moderators and presenters. PocketContext Core manages the project database and host sign-in through embedded PocketBase. Pulse owns prepared polls, responses, audience questions and the event log.
 
 ## Run an event
 
@@ -14,61 +14,40 @@ Pulse supports multiple choice, checkboxes, dropdown, yes/no, short text, long t
 
 ## Build and run
 
-Go 1.22 or later can build the server without a C compiler.
+Use Go 1.27.3 with a C compiler and Node.js 24.15 or later. Run from the Go repository root.
 
 ```sh
-CGO_ENABLED=0 go build -o pulse .
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o pulse-linux-amd64 .
-export PULSE_HOST_KEY="$(openssl rand -hex 24)"
-./pulse
+make check-deps frontend build
+mkdir -p data
+read -rsp 'Host password: ' pulse_password; printf '\n'
+printf '%s\n' "$pulse_password" | ./pocketcontext-pulse init --db data/pulse.db --password-stdin
+unset pulse_password
+./pocketcontext-pulse open --db data/pulse.db
 ```
 
-Open [the host console](http://127.0.0.1:3000) and enter the host key. Go builds using the browser assets checked into `web/`.
+Sign in with the password you set. `init` provisions or updates the single local owner. Use `login-link --db data/pulse.db` to issue a short-lived sign-in link for that owner. Use `stop --db data/pulse.db` to stop the server and flush the working database. To run it in the foreground on loopback, stop any background server for the project first, then run `serve --db data/pulse.db --tcp-only --port 8080`.
 
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `PULSE_HOST_KEY` | Required | Host login and session signing |
-| `PULSE_DB` | `data/pulse.sqlite` | SQLite database |
-| `HOST` | `127.0.0.1` | Bind address |
-| `PORT` | `3000` | HTTP port |
-| `PULSE_SECURE_COOKIE` | `false` | Set to `true` for HTTPS |
-
-## Upgrade an existing database
-
-Keep one server process per SQLite database. Before upgrading, stop the old server and take a consistent SQLite backup. Start the new executable with the same database path and host key. Pulse migrates version 1 databases created by either the original Node app or the Go app to schema version 2 on startup. It keeps existing events, ballots, Q&A and retry receipts. Each existing poll becomes the first question in its event.
-
-To roll back, restore the pre-upgrade backup and start the previous executable against it.
-
-## Rebuild the browser assets
-
-The repository includes the compiled assets. To change the UI, edit `frontend/ui` and regenerate `web` with Node.js 24.15 or later.
-
-```sh
-cd frontend
-npm ci
-npm run build
-```
+Each project has a database snapshot and Core configuration in its project directory. Core applies migrations to a private working copy, takes the writer lease and syncs committed changes to the snapshot. Set `PULSE_DB` or pass `--db` to select the project. Use `recover --db data/pulse.db` when Core reports interrupted write-back and the server is stopped. Review the current snapshot and working copy before selecting `--keep-local`.
 
 ## Verify
 
 ```sh
-node --test tests/foundation.test.mjs tests/prepared-polls.test.mjs
+make check-deps frontend build test
 node tests/browser.mjs
 node frontend/tests/agent.mjs
+PULSE_NODE_SERVER=/absolute/path/to/server/index.mjs node tests/check-node-compat.mjs
 ```
 
-The HTTP suite starts the compiled executable and exercises SQLite, including a process restart. The Chromium workflow tests poll switching, parallel Q&A and private responses. The frontend agent suite checks ui-sdk control discovery. Both browser suites require Playwright and Chromium. Set `PULSE_PLAYWRIGHT_MODULE` to the path to an installed Playwright module if needed, or `PULSE_CHROMIUM_EXECUTABLE` to use a specific Chromium binary. Set `PULSE_TEST_BINARY` to select the executable for the HTTP, Chromium workflow or Drop tests.
+The HTTP and migration tests cover role restrictions, typed ballots, receipt replay, and restart from the synced snapshot. The pilot opens 32 independent participant streams, sends votes while the host switches polls, reconnects all streams, and measures vote, reconnect and restart latency. Use its counts and timings to reproduce the workload on the intended host before expanding beyond 32 participants. This is a local pilot size. Run the same workload behind the actual proxy before setting a hosted limit.
 
-To verify migration from the original Node app, run `PULSE_NODE_SERVER=/absolute/path/to/server/index.mjs node tests/check-node-compat.mjs` with Node.js 24.
+The browser suites require Playwright and Chromium. Set `PULSE_PLAYWRIGHT_MODULE` to the path to an installed Playwright module if needed, or `PULSE_CHROMIUM_EXECUTABLE` to use a specific Chromium binary. Set `PULSE_TEST_BINARY` to select the server executable for the HTTP, pilot, browser, or legacy compatibility tests.
 
-## Deploy on PocketContext Drop
+Build and inspect the standalone Linux/amd64 CLI with these targets. On an arm64 Linux host, pass `AMD64_CC=x86_64-linux-gnu-gcc` for the cross compiler.
 
-1. Upload `pulse-linux-amd64` as a custom executable in Drop and create the app from the inspected build.
-2. In the app's **Secrets** section, set `PULSE_HOST_KEY` to a private key generated with `openssl rand -hex 24`.
-3. Once Drop applies the secret, open the app's HTTPS URL and sign in with that key.
+```sh
+make VERSION=0.1.0 build build-linux-amd64 check-artifacts
+```
 
-`./pulse-linux-amd64 --drop-manifest` prints the release manifest without starting the app. In Drop, Pulse listens on port 8080 by default, sets secure host cookies, and stores its database under the mounted `NIBRUN_DATA_DIR`. The app serves its health endpoint before a host key is configured and enables host sign-in when the secret is present.
-
-Run `node --test tests/drop.test.mjs` on Linux amd64 or with x86-64 emulation enabled to check the manifest and guest startup with Drop's environment.
+Both CLIs use the same build metadata and embed the four frontend entries from `internal/appconfig/ui/dist`. The managed Drop guest uses a separate entry point and requires a tagged Core release that includes the shared Drop supervisor. See the [cutover runbook](docs/cutover.md) for the deployment checks.
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for the PocketContext Forms code used in the poll controls and validation.
