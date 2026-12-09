@@ -72,3 +72,19 @@ func loginLink(rt *appserver.Runtime, args []string) error {
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
+
+func stopProject(rt *appserver.Runtime, args []string) error {
+	flags := flag.NewFlagSet("stop", flag.ContinueOnError)
+	db := flags.String("db", "", "path to the Pulse project database")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: pocketcontext-pulse stop [--db path]")
+	}
+	p, err := rt.Resolve(*db)
+	if err != nil {
+		return err
+	}
+	return appserver.Stop(p)
+}

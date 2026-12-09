@@ -1,13 +1,18 @@
-// Package appconfig assembles the PocketContext Core configuration for Pulse.
+// Package appconfig composes the Core runtime and Pulse event services.
 package appconfig
 
 import (
+	"errors"
+	"sync"
+
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appidentity"
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver"
 	"github.com/pocketcontext-labs/pocketcontext-core/maintenance"
 	"github.com/pocketcontext-labs/pocketcontext-core/mcpobserve"
+
+	"pc-pulse/internal/pulseruntime"
 )
 
 // PulseVersion and PulseCommit are injected at build time via -ldflags.
@@ -82,14 +87,28 @@ func Policy() appserver.Policy {
 
 // Hooks returns the app-specific Core extension points.
 func Hooks() appserver.Hooks {
-	return appserver.Hooks{}
+	var stores sync.Map
+	return appserver.Hooks{
+		AfterDatabaseCheck: func(project *appserver.Project, store *appserver.Store) error {
+			stores.Store(project, store)
+			return nil
+		},
+		Register: func(app core.App, ctx appserver.RegisterContext) error {
+			store, ok := stores.LoadAndDelete(ctx.Project)
+			if !ok {
+				return errors.New("Pulse requires a Core working database")
+			}
+			pulseruntime.RegisterStore(app, pulseruntime.NewStore(app, store.(*appserver.Store).Changed))
+			return nil
+		},
+	}
 }
 
 // Text returns the product copy for Pulse UI and email flows.
 func Text() appserver.Text {
 	return appserver.Text{
 		AccountName:        "Pulse Host",
-		LegacyRecreateHint: "Create a new Pulse project or restore from a backup to continue.",
+		LegacyRecreateHint: "Stop the old Pulse writer and use pocketcontext-pulse import-legacy to import a consistent copy into a new project.",
 		OAuthResourceName:  "Pulse host console",
 		BudgetExhausted:    "Too many requests. Please wait and try again.",
 		OTPSubject:         "Sign in to Pulse",

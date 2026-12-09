@@ -1,17 +1,4 @@
-// Command pocketcontext-pulse runs the PocketContext Pulse server and CLI.
-//
-// Subcommands:
-//
-//	serve [--db <path>] [--headless] [--take-over] [--tcp-only] [--port <n>]
-//	    Run the foreground server. EnsureRunning calls this automatically.
-//	open [--db <path>] [--public]
-//	    Ensure the server is running and open the reader in a browser.
-//	version
-//	    Print version and commit.
-//	recover [--db <path>] [--keep-local]
-//	    Recover an interrupted write-back (server must not be running).
-//	--drop-manifest
-//	    Print the Drop manifest JSON and exit (legacy compatibility path).
+// Command pocketcontext-pulse runs the Pulse Core server and project commands.
 package main
 
 import (
@@ -67,6 +54,16 @@ func main() {
 	case "open":
 		runOpen(rt, args[1:])
 
+	case "import-legacy", "verify-import":
+		if err := legacyImport(args[0], args[1:]); err != nil {
+			log.Fatalf("pocketcontext-pulse %s: %v", args[0], err)
+		}
+
+	case "stop":
+		if err := stopProject(rt, args[1:]); err != nil {
+			log.Fatalf("pocketcontext-pulse stop: %v", err)
+		}
+
 	case "recover":
 		runRecover(rt, args[1:])
 
@@ -84,6 +81,8 @@ func runServe(rt *appserver.Runtime, args []string) {
 	takeOver := fs.Bool("take-over", false, "stop any conflicting server and take over")
 	tcpOnly := fs.Bool("tcp-only", false, "listen on TCP only, skip the Unix socket")
 	port := fs.Int("port", 0, "override the default TCP port")
+	domain := fs.String("domain", "", "serve a public HTTPS listener for this hostname")
+	acmeEmail := fs.String("acme-email", "", "contact email for HTTPS certificate management")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -94,10 +93,12 @@ func runServe(rt *appserver.Runtime, args []string) {
 	}
 
 	opts := appserver.ServeOptions{
-		TakeOver: *takeOver,
-		Headless: *headless,
-		TCPOnly:  *tcpOnly,
-		Port:     *port,
+		TakeOver:    *takeOver,
+		Headless:    *headless,
+		TCPOnly:     *tcpOnly,
+		Port:        *port,
+		HTTPSDomain: *domain,
+		ACMEEmail:   *acmeEmail,
 	}
 	if err := appserver.Serve(p, opts); err != nil {
 		log.Fatalf("pocketcontext-pulse serve: %v", err)
@@ -117,11 +118,10 @@ func runOpen(rt *appserver.Runtime, args []string) {
 		log.Fatalf("pocketcontext-pulse open: %v", err)
 	}
 
-	if err := appserver.EnsureRunning(p, appserver.StartOptions{TCP: !*public}); err != nil {
-		log.Fatalf("pocketcontext-pulse open: %v", err)
-	}
-
 	if !*public {
+		if err := appserver.EnsureRunning(p, appserver.StartOptions{TCP: true}); err != nil {
+			log.Fatalf("pocketcontext-pulse open: %v", err)
+		}
 		if err := appserver.EnableTCP(p); err != nil {
 			log.Fatalf("pocketcontext-pulse open: %v", err)
 		}
@@ -168,8 +168,11 @@ func printUsage() {
 Subcommands:
   init     [--db path] --password-stdin
   login-link [--db path]
-  serve    [--db path] [--headless] [--take-over] [--tcp-only] [--port n]
+  serve    [--db path] [--headless] [--take-over] [--tcp-only] [--port n] [--domain host] [--acme-email email]
   open     [--db path] [--public]
+  import-legacy --source pulse.sqlite --db project/pulse.db
+  verify-import --source pulse.sqlite --db project/pulse.db
+  stop     [--db path]
   recover  [--db path] [--keep-local]
   version
 
