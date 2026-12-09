@@ -5,7 +5,7 @@ const page = (name) => fileURLToPath(new URL(`./${name}.html`, import.meta.url))
 
 export default defineConfig({
   build: {
-    outDir: fileURLToPath(new URL('../web/', import.meta.url)),
+    outDir: fileURLToPath(new URL('../internal/appconfig/ui/dist/', import.meta.url)),
     emptyOutDir: true,
     rolldownOptions: {
       input: {

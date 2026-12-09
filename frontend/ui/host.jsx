@@ -5,49 +5,16 @@ import { Button as SDKButton } from '@ui-sdk/react/button';
 import { api, eventPath } from './client.js';
 import { Badge, Brand, Button, ButtonLink, ConsoleIcon, Dialog, EmptyQuestions, Feedback, QuestionList, TextField, useConsoleEvent } from './host-shared.jsx';
 import { PollQueue } from './host-polls.jsx';
+import { OwnerSignIn, ownerSession, ownerStorageKey, readOwnerSession, refreshOwner, saveOwnerSession } from './owner-auth.jsx';
 import './host.css';
 
 const eventLabels = { ready: 'Ready to start', live: 'Event live', closed: 'Event closed' };
-
-function SignIn({ onSignedIn, loading }) {
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function submit(event) {
-    event.preventDefault();
-    const key = new FormData(event.currentTarget).get('key');
-    setError('');
-    setBusy(true);
-    try {
-      await api('/api/host/login', { method: 'POST', body: { key } });
-      onSignedIn();
-    } catch (problem) {
-      setError(problem.status === 401 ? 'Check your host access key and try again.' : problem.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <main className="pulse-console console-auth"><div className="console-auth-shell">
-    <div className="console-auth-header"><Brand /><ThemeToggle /></div>
-    <section className="console-card" aria-labelledby="sign-in-title">
-      <h1 className="console-heading" id="sign-in-title">Host sign in</h1>
-      {loading ? <p className="console-description" role="status">Checking your session…</p> : <>
-        <p className="console-description">Enter your host access key to manage events.</p>
-        <form className="console-form" onSubmit={submit}>
-          <TextField label="Host access key" name="key" type="password" autoComplete="current-password" required />
-          <Feedback error={error} />
-          <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
-        </form>
-        <a className="console-event-link" href="/join">Join an event <ConsoleIcon name="arrow" size={14} /></a>
-      </>}
-    </section>
-  </div></main>;
-}
 
 function eventRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function CreateEvent({ onCreated, onDismiss }) {
+function CreateEvent({ token, onCreated, onDismiss }) {
   const previous = useRef(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,7 +31,7 @@ function CreateEvent({ onCreated, onDismiss }) {
     setBusy(true);
     setError('');
     try {
-      onCreated(await api('/api/events', { method: 'POST', body: { ...draft, requestId } }));
+      onCreated(await api('/api/events', { method: 'POST', role: 'host', token, body: { ...draft, requestId } }));
     } catch (problem) {
       setError(problem.message);
     } finally {
@@ -87,13 +54,18 @@ function makeLink(route, id, token) {
   return url.href;
 }
 
-function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
-  const { snapshot, connection, error, authError, busy, command } = useConsoleEvent({ eventId, initialSnapshot });
+function Workspace({ eventId, token, initialSnapshot, onSessionExpired }) {
+  const { snapshot, connection, error, authError, busy, command } = useConsoleEvent({ eventId, token, initialSnapshot });
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    if (authError) api('/api/host/session').catch(problem => { if (problem.status === 401) onSessionExpired(); });
-  }, [authError, onSessionExpired]);
+    if (!authError) return;
+    const controller = new AbortController();
+    refreshOwner(token, controller.signal).catch(problem => {
+      if ([401, 403, 404].includes(problem.status)) onSessionExpired();
+    });
+    return () => controller.abort();
+  }, [authError, token, onSessionExpired]);
   if (!snapshot) return <><Feedback error={error} />{!authError && <p className="console-muted" role="status">Loading the event…</p>}</>;
 
   const { event, poll, polls, questions } = snapshot;
@@ -114,6 +86,21 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
     }
   }
 
+  async function downloadReport() {
+    setNotice('');
+    try {
+      const report = await api(eventPath(event.id, '/report.csv'), { role: 'host', token, download: true });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(report);
+      link.download = `pulse-${event.id}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (problem) {
+      if ([401, 403].includes(problem.status)) onSessionExpired();
+      else setNotice(problem.message);
+    }
+  }
+
   async function run(action, fields) {
     setNotice('');
     const succeeded = await command(action, fields);
@@ -126,7 +113,7 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
       <div><Badge state={event.status === 'live' ? 'open' : event.status}>{eventLabels[event.status]}</Badge><h1 className="console-heading">{event.title}</h1></div>
       <div className="console-actions">
         {stageLink && <ButtonLink href={stageLink} target="_blank" rel="noreferrer"><ConsoleIcon name="display" /> Present <ConsoleIcon name="arrow" size={13} /></ButtonLink>}
-        {ended && <ButtonLink variant="primary" href={eventPath(event.id, '/report.csv')} download><ConsoleIcon name="download" /> Download CSV</ButtonLink>}
+        {ended && <Button variant="primary" onClick={downloadReport}><ConsoleIcon name="download" /> Download CSV</Button>}
       </div>
     </header>
     {snapshot && connection !== 'live' && connection !== 'connecting' && <p className="console-muted" role="status">{connection === 'polling' ? 'Receiving periodic updates' : 'Reconnecting to live updates…'}</p>}
@@ -182,7 +169,7 @@ function Workspace({ eventId, initialSnapshot, onSessionExpired }) {
   </>;
 }
 
-function HostConsole({ onSignedOut }) {
+function HostConsole({ token, onSignedOut }) {
   const [events, setEvents] = useState([]);
   const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get('event'));
   const [initial, setInitial] = useState(null);
@@ -191,7 +178,7 @@ function HostConsole({ onSignedOut }) {
   const [create, setCreate] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    api('/api/events', { signal: controller.signal }).then(({ events: stored }) => {
+    api('/api/events', { role: 'host', token, signal: controller.signal }).then(({ events: stored }) => {
       setEvents(previous => {
         const ids = new Set(previous.map(event => event.id));
         return [...previous, ...stored.filter(event => !ids.has(event.id))];
@@ -199,12 +186,12 @@ function HostConsole({ onSignedOut }) {
       setLoading(false);
     }).catch(problem => {
       if (problem.name === 'AbortError') return;
-      if (problem.status === 401) onSignedOut();
+      if ([401, 403].includes(problem.status)) onSignedOut();
       else setError(problem.message);
       setLoading(false);
     });
     return () => controller.abort();
-  }, [onSignedOut]);
+  }, [token, onSignedOut]);
 
   function select(id) {
     setSelected(id);
@@ -212,14 +199,6 @@ function HostConsole({ onSignedOut }) {
     if (id) url.searchParams.set('event', id);
     else url.searchParams.delete('event');
     history.replaceState(null, '', url);
-  }
-  async function signOut() {
-    try {
-      await api('/api/host/logout', { method: 'POST' });
-      onSignedOut();
-    } catch (problem) {
-      setError(problem.message);
-    }
   }
   function created(snapshot) {
     setEvents(previous => [snapshot.event, ...previous.filter(event => event.id !== snapshot.event.id)]);
@@ -240,14 +219,14 @@ function HostConsole({ onSignedOut }) {
       <div className="console-sidebar-footer">
         <a className="console-event-link" href="/join" target="_blank" rel="noreferrer"><ConsoleIcon name="arrow" /> Join event</a>
         <ThemeToggle />
-        <SDKButton type="button" className="theme-toggle" aria-label="Sign out" title="Sign out" onClick={signOut}><ConsoleIcon name="exit" /></SDKButton>
+        <SDKButton type="button" className="theme-toggle" aria-label="Sign out" title="Sign out" onClick={onSignedOut}><ConsoleIcon name="exit" /></SDKButton>
       </div>
     </aside>
     <div className="console-body">
       <header className="console-topline"><div className="console-breadcrumb">Host console{activeEvent && <><ConsoleIcon name="chevron" size={13} /><strong>{activeEvent.title}</strong></>}</div></header>
       <main className="console-workspace">
         <Feedback error={error} />
-        {selected ? <Workspace key={selected} eventId={selected} initialSnapshot={initial?.event.id === selected ? initial : undefined} onSessionExpired={onSignedOut} /> : <>
+        {selected ? <Workspace key={selected} eventId={selected} token={token} initialSnapshot={initial?.event.id === selected ? initial : undefined} onSessionExpired={onSignedOut} /> : <>
           <header className="console-event-title"><div><h1 className="console-heading">Your events</h1><p className="console-description">Run live polls and moderate questions from your audience.</p></div></header>
           {loading && <p className="console-muted" role="status">Loading events…</p>}
           {!loading && events.length === 0 && <section className="console-fresh" aria-labelledby="first-event-title"><div><h2 id="first-event-title">Create your first event</h2><p className="console-description">Set up a poll and invite your audience with a code or QR scan.</p></div><Button variant="primary" onClick={() => setCreate(true)}><ConsoleIcon name="plus" /> Create event</Button></section>}
@@ -255,19 +234,45 @@ function HostConsole({ onSignedOut }) {
         </>}
       </main>
     </div>
-    {create && <CreateEvent onCreated={created} onDismiss={() => setCreate(false)} />}
+    {create && <CreateEvent token={token} onCreated={created} onDismiss={() => setCreate(false)} />}
   </div>;
 }
 
 export default function Host() {
-  const [state, setState] = useState('loading');
+  const [session, setSession] = useState(readOwnerSession);
+  const [loading, setLoading] = useState(Boolean(session));
+  const updateSession = useCallback((next) => {
+    saveOwnerSession(next);
+    setSession(next);
+    setLoading(false);
+  }, []);
+  const signOut = useCallback(() => updateSession(null), [updateSession]);
+
   useEffect(() => {
+    const initial = readOwnerSession();
+    if (!initial) return;
     const controller = new AbortController();
-    api('/api/host/session', { signal: controller.signal }).then(() => setState('signed-in')).catch(problem => {
-      if (problem.name !== 'AbortError') setState('signed-out');
+    refreshOwner(initial.token, controller.signal).then(result => {
+      if (readOwnerSession()?.token === initial.token) updateSession(result);
+    }).catch(problem => {
+      if (controller.signal.aborted) return;
+      if ([401, 403].includes(problem.status) && readOwnerSession()?.token === initial.token) signOut();
+      else setLoading(false);
     });
     return () => controller.abort();
+  }, [signOut, updateSession]);
+
+  useEffect(() => {
+    function changed(event) {
+      if (event.key === ownerStorageKey || event.key === null) {
+        setSession(ownerSession(event.newValue));
+        setLoading(false);
+      }
+    }
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
   }, []);
-  const signOut = useCallback(() => setState('signed-out'), []);
-  return state === 'signed-in' ? <HostConsole onSignedOut={signOut} /> : <SignIn loading={state === 'loading'} onSignedIn={() => setState('signed-in')} />;
+
+  if (session && !loading) return <HostConsole token={session.token} onSignedOut={signOut} />;
+  return <OwnerSignIn loading={loading} onSignedIn={updateSession} />;
 }

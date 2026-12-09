@@ -1,5 +1,7 @@
 /pulse
 /pulse-linux-amd64
+/pocketcontext-pulse
+/pocketcontext-pulse-linux-amd64
 /data/
 
 /frontend/node_modules/
