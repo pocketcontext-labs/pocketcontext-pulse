@@ -337,6 +337,7 @@ func listRecordsFiltered(app core.App, collection, filter string, params dbx.Par
 
 func listConnectionsWithProfiles(app core.App, q string, limit, offset int) ([]map[string]any, error) {
 	sql := `SELECT c.id, c.profile_id, c.connected_at, c.connected_precision, c.source, c.status, c.notes, c.first_seen_at, c.last_seen_at,
+		COALESCE(p.public_id, '') AS public_id,
 		COALESCE(p.full_name, '') AS full_name,
 		COALESCE(p.headline, '') AS headline,
 		COALESCE(p.current_company, '') AS current_company,
@@ -348,7 +349,7 @@ func listConnectionsWithProfiles(app core.App, q string, limit, offset int) ([]m
 		LEFT JOIN profiles p ON p.id = c.profile_id`
 	params := dbx.Params{"limit": limit, "offset": offset}
 	if q != "" {
-		sql += ` WHERE lower(COALESCE(p.full_name,'')) LIKE {:q} OR lower(COALESCE(p.headline,'')) LIKE {:q} OR lower(COALESCE(p.current_company,'')) LIKE {:q} OR lower(COALESCE(p.location,'')) LIKE {:q}`
+		sql += ` WHERE lower(COALESCE(p.full_name,'')) LIKE {:q} OR lower(COALESCE(p.public_id,'')) LIKE {:q} OR lower(COALESCE(p.headline,'')) LIKE {:q} OR lower(COALESCE(p.current_company,'')) LIKE {:q} OR lower(COALESCE(p.location,'')) LIKE {:q}`
 		params["q"] = "%" + strings.ToLower(q) + "%"
 	}
 	sql += ` ORDER BY c.connected_at DESC, c.last_seen_at DESC LIMIT {:limit} OFFSET {:offset}`
@@ -363,6 +364,7 @@ func listConnectionsWithProfiles(app core.App, q string, limit, offset int) ([]m
 		Notes              string `db:"notes" json:"notes"`
 		FirstSeenAt        string `db:"first_seen_at" json:"first_seen_at"`
 		LastSeenAt         string `db:"last_seen_at" json:"last_seen_at"`
+		PublicID           string `db:"public_id" json:"public_id"`
 		FullName           string `db:"full_name" json:"full_name"`
 		Headline           string `db:"headline" json:"headline"`
 		CurrentCompany     string `db:"current_company" json:"current_company"`

@@ -58,6 +58,7 @@ export interface ProfileRecord {
 export interface ConnectionRow {
   id: string;
   profile_id: string;
+  public_id?: string;
   connected_at: string;
   source: string;
   status: string;

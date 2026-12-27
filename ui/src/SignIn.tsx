@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Activity, KeyRound, Mail, ShieldCheck } from "lucide-react";
+import { KeyRound, Mail, Moon, ShieldCheck, Sun } from "lucide-react";
 import { api, errorMessage, type AuthMode } from "./api";
+import Brand from "./Brand";
 import {
   isDropCallbackHash,
   rememberDropReturn,
@@ -8,6 +9,7 @@ import {
   takeDropReturn,
   takeLoginReturn,
 } from "./oauthReturn";
+import { useColorScheme } from "./theme";
 
 function readDropCallback(): { code: string; state: string } | null {
   if (typeof window === "undefined") return null;
@@ -29,6 +31,7 @@ export default function SignIn({
 }: {
   onHashRestored?: (hash: string) => void;
 }) {
+  const [scheme, setScheme] = useColorScheme();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
@@ -140,24 +143,32 @@ export default function SignIn({
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 p-6">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-2xl">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            <Activity className="h-5 w-5" />
+    <main className="min-h-dvh grid place-items-center p-6 bg-[var(--pc-bg)] text-[var(--pc-text)]">
+      <section className="pc-card w-full max-w-[410px] p-7 space-y-5 shadow-sm">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <Brand />
+            <p className="text-xs text-[var(--pc-text-muted)] m-0 pt-1">
+              Personal passive LinkedIn memory &amp; MCP
+            </p>
           </div>
-          <div>
-            <h1 className="text-lg font-semibold text-white">PocketContext Pulse</h1>
-            <p className="text-xs text-slate-400">Personal passive LinkedIn memory &amp; MCP</p>
-          </div>
+          <button
+            type="button"
+            className="pc-btn pc-btn--ghost pc-btn--icon"
+            aria-label="Toggle color theme"
+            title="Toggle color theme"
+            onClick={() => setScheme(scheme === "light" ? "dark" : "light")}
+          >
+            {scheme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
         </div>
 
         {completingDrop ? (
-          <div className="py-8 text-center text-sm text-slate-300">
+          <p role="status" className="py-6 text-center text-sm text-[var(--pc-text-muted)] m-0">
             Completing Drop sign-in…
-          </div>
+          </p>
         ) : (
-          <div className="space-y-5">
+          <div className="space-y-4">
             {dropSignIn && (
               <button
                 type="button"
@@ -166,7 +177,7 @@ export default function SignIn({
                   rememberDropReturn(window.location.hash);
                   window.location.assign("/api/drop/sign-in");
                 }}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 px-4 transition cursor-pointer disabled:opacity-50"
+                className="pc-btn pc-btn--primary w-full py-2.5"
               >
                 <ShieldCheck className="h-4 w-4" />
                 Continue with PocketContext Drop
@@ -176,25 +187,31 @@ export default function SignIn({
             {authMode === "email" ? (
               <div className="space-y-4">
                 {dropSignIn && (
-                  <div className="relative text-center">
-                    <span className="text-xs text-slate-500 uppercase tracking-wider">or email code</span>
+                  <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider text-[var(--pc-text-muted)]">
+                    <span className="h-px flex-1 bg-[var(--pc-border)]" />
+                    <span>or email code</span>
+                    <span className="h-px flex-1 bg-[var(--pc-border)]" />
                   </div>
                 )}
                 {!otpId ? (
                   <form onSubmit={onEmailRequest} className="space-y-3">
-                    <label className="block text-xs font-medium text-slate-300">Owner email</label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                    />
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-[var(--pc-text-muted)]">
+                        Owner email
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        className="pc-input"
+                      />
+                    </div>
                     <button
                       type="submit"
                       disabled={busy}
-                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium py-2.5 px-4 text-sm transition cursor-pointer disabled:opacity-50"
+                      className="pc-btn pc-btn--secondary w-full py-2.5"
                     >
                       <Mail className="h-4 w-4" />
                       Send 6-digit sign-in code
@@ -202,22 +219,24 @@ export default function SignIn({
                   </form>
                 ) : (
                   <form onSubmit={onEmailCode} className="space-y-3">
-                    <label className="block text-xs font-medium text-slate-300">
-                      6-digit code sent to {email}
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      value={emailCode}
-                      onChange={(e) => setEmailCode(e.target.value)}
-                      placeholder="123456"
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-center text-lg tracking-[0.35em] font-mono text-white focus:border-emerald-500 focus:outline-none"
-                    />
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-[var(--pc-text-muted)]">
+                        6-digit code sent to {email}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        value={emailCode}
+                        onChange={(e) => setEmailCode(e.target.value)}
+                        placeholder="123456"
+                        className="pc-input text-center text-lg tracking-[0.35em] font-mono"
+                      />
+                    </div>
                     <button
                       type="submit"
                       disabled={busy}
-                      className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 text-sm transition cursor-pointer disabled:opacity-50"
+                      className="pc-btn pc-btn--primary w-full py-2.5"
                     >
                       Verify code
                     </button>
@@ -227,7 +246,7 @@ export default function SignIn({
                         setOtpId("");
                         setEmailCode("");
                       }}
-                      className="w-full text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                      className="pc-btn pc-btn--ghost pc-btn--sm w-full"
                     >
                       Use a different email
                     </button>
@@ -236,22 +255,20 @@ export default function SignIn({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+                <div className="pc-seg w-full">
                   <button
                     type="button"
+                    aria-selected={localTab === "password"}
                     onClick={() => setLocalTab("password")}
-                    className={`flex-1 rounded-lg py-1.5 text-xs font-medium transition cursor-pointer ${
-                      localTab === "password" ? "bg-slate-800 text-white" : "text-slate-400"
-                    }`}
+                    className="pc-seg-item flex-1"
                   >
                     Password
                   </button>
                   <button
                     type="button"
+                    aria-selected={localTab === "code"}
                     onClick={() => setLocalTab("code")}
-                    className={`flex-1 rounded-lg py-1.5 text-xs font-medium transition cursor-pointer ${
-                      localTab === "code" ? "bg-slate-800 text-white" : "text-slate-400"
-                    }`}
+                    className="pc-seg-item flex-1"
                   >
                     One-time code
                   </button>
@@ -263,7 +280,7 @@ export default function SignIn({
                       type="password"
                       required
                       placeholder="Reader password"
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      className="pc-input"
                     />
                   ) : (
                     <input
@@ -271,13 +288,13 @@ export default function SignIn({
                       type="text"
                       required
                       placeholder="Sign-in code from CLI"
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm font-mono text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      className="pc-input font-mono"
                     />
                   )}
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2.5 text-sm transition cursor-pointer disabled:opacity-50"
+                    className="pc-btn pc-btn--primary w-full py-2.5"
                   >
                     <KeyRound className="h-4 w-4" />
                     Sign in
@@ -287,13 +304,16 @@ export default function SignIn({
             )}
 
             {error && (
-              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+              <p
+                role="alert"
+                className="rounded-lg px-3 py-2 text-xs bg-[var(--pc-danger-soft)] text-[var(--pc-danger)] m-0"
+              >
                 {error}
-              </div>
+              </p>
             )}
           </div>
         )}
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }

@@ -27,13 +27,15 @@
       "matches": ["https://*.linkedin.com/*"],
       "js": ["injected.js"],
       "run_at": "document_start",
-      "world": "MAIN"
+      "world": "MAIN",
+      "all_frames": true
     },
     {
       "matches": ["https://*.linkedin.com/*"],
       "js": ["content.js"],
       "run_at": "document_start",
-      "world": "ISOLATED"
+      "world": "ISOLATED",
+      "all_frames": true
     }
   ],
   "action": {

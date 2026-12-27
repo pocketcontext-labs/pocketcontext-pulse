@@ -131,6 +131,10 @@ func (c *PublicConfig) Route(method, path string) bool {
 		if strings.HasPrefix(path, "/assets/") && appserver.ReaderAssetName(strings.TrimPrefix(path, "/assets/")) {
 			return true
 		}
+		switch path {
+		case "/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/manifest.webmanifest":
+			return true
+		}
 	}
 	if method == http.MethodPost {
 		switch path {

@@ -49,6 +49,70 @@ func CanonicalURN(raw string) string {
 	return s
 }
 
+// CanonicalConversationKey normalizes LinkedIn messaging thread identifiers across
+// Voyager GraphQL (entityUrn tuple + backendUrn / backendConversationUrn), RestLi,
+// DOM URLs, and GDPR CSV exports into a single deterministic key so the same
+// conversation is never split across duplicate rows.
+func CanonicalConversationKey(raw string) string {
+	s := strings.TrimSpace(strings.Trim(raw, `"'`))
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "%") {
+		if dec, err := url.PathUnescape(s); err == nil && dec != "" {
+			s = strings.TrimSpace(dec)
+		}
+	}
+	for _, prefix := range []string{
+		"urn:li:msg_conversation:",
+		"urn:li:messagingThread:",
+		"urn:li:fs_conversation:",
+	} {
+		if strings.HasPrefix(s, prefix) {
+			rest := strings.TrimSpace(s[len(prefix):])
+			if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
+				inner := rest[1 : len(rest)-1]
+				parts := strings.Split(inner, ",")
+				if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+					rest = last
+				}
+			}
+			if rest != "" {
+				return "urn:li:messagingThread:" + rest
+			}
+			return s
+		}
+	}
+	if strings.HasPrefix(s, "2-") && !strings.ContainsAny(s, " \t\r\n") {
+		return "urn:li:messagingThread:" + s
+	}
+	return s
+}
+
+// MergeParticipantNames combines comma-separated participant names without
+// losing existing participants or creating case-insensitive duplicates.
+func MergeParticipantNames(existing, incoming string) string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			low := strings.ToLower(name)
+			if seen[low] {
+				continue
+			}
+			seen[low] = true
+			out = append(out, name)
+		}
+	}
+	add(existing)
+	add(incoming)
+	return strings.Join(out, ", ")
+}
+
 var (
 	inSlugPattern  = regexp.MustCompile(`(?i)^/in/([^/?#]+)`)
 	orgSlugPattern = regexp.MustCompile(`(?i)^/(?:company|school)/([^/?#]+)`)

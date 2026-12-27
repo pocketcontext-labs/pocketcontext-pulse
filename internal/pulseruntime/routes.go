@@ -218,6 +218,8 @@ func registerReaderRoutes(e *core.ServeEvent, uiFS fs.FS) {
 		fileServer.ServeHTTP(re.Response, re.Request)
 		return nil
 	})
+
+	registerReaderIcons(e, uiFS)
 }
 
 func writeAPIError(re *core.RequestEvent, err error) error {

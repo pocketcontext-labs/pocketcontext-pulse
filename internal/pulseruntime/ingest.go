@@ -638,7 +638,7 @@ func upsertComment(tx core.App, in CommentInput, observedAt string) (bool, error
 }
 
 func upsertConversation(tx core.App, in ConversationInput, observedAt string) (string, bool, error) {
-	convKey := strings.TrimSpace(in.ConversationURN)
+	convKey := CanonicalConversationKey(in.ConversationURN)
 	if convKey == "" {
 		return "", false, nil
 	}
@@ -677,8 +677,8 @@ func upsertConversation(tx core.App, in ConversationInput, observedAt string) (s
 	if names == "" && len(pNames) > 0 {
 		names = strings.Join(pNames, ", ")
 	}
-	if len(names) > len(rec.GetString("participant_names")) {
-		rec.Set("participant_names", names)
+	if mergedNames := MergeParticipantNames(rec.GetString("participant_names"), names); mergedNames != "" {
+		rec.Set("participant_names", mergedNames)
 	}
 	if len(pIDs) > 0 {
 		var existing []string
@@ -697,11 +697,14 @@ func upsertConversation(tx core.App, in ConversationInput, observedAt string) (s
 			rec.Set("participant_profile_ids_json", string(b))
 		}
 	}
+	prevLastAt := rec.GetString("last_message_at")
 	if in.LastMessageAt != "" {
-		rec.Set("last_message_at", MaxTimestamp(rec.GetString("last_message_at"), in.LastMessageAt))
+		rec.Set("last_message_at", MaxTimestamp(prevLastAt, in.LastMessageAt))
 	}
 	if prev := strings.TrimSpace(in.LastMessageText); prev != "" {
-		rec.Set("last_message_preview", truncateStr(prev, 240))
+		if rec.GetString("last_message_preview") == "" || (in.LastMessageAt != "" && in.LastMessageAt >= prevLastAt) {
+			rec.Set("last_message_preview", truncateStr(prev, 240))
+		}
 	}
 	rec.Set("first_seen_at", MinTimestamp(rec.GetString("first_seen_at"), observedAt))
 	rec.Set("last_seen_at", MaxTimestamp(rec.GetString("last_seen_at"), observedAt))
@@ -712,9 +715,48 @@ func upsertConversation(tx core.App, in ConversationInput, observedAt string) (s
 	return rec.Id, true, nil
 }
 
+func findMatchingMessageInConversation(tx core.App, convID, body, senderName, sentAt, evURN string) *core.Record {
+	existing, err := tx.FindRecordsByFilter(
+		"messages",
+		"conversation_id = {:cid} && body = {:body}",
+		"-sent_at,-created",
+		10,
+		0,
+		dbx.Params{"cid": convID, "body": body},
+	)
+	if err != nil || len(existing) == 0 {
+		return nil
+	}
+	inMinute := sentAt
+	if len(inMinute) > 16 {
+		inMinute = inMinute[:16]
+	}
+	for _, cand := range existing {
+		candEvURN := strings.TrimSpace(cand.GetString("event_urn"))
+		// Never merge two distinct Voyager messages that both carry different event URNs.
+		if evURN != "" && candEvURN != "" && evURN != candEvURN {
+			continue
+		}
+		candSender := strings.TrimSpace(cand.GetString("sender_name"))
+		if senderName != "" && candSender != "" && !strings.EqualFold(senderName, candSender) {
+			continue
+		}
+		candSent := strings.TrimSpace(cand.GetString("sent_at"))
+		candMinute := candSent
+		if len(candMinute) > 16 {
+			candMinute = candMinute[:16]
+		}
+		// Match when either side lacks a timestamp (e.g. DOM fallback) or both fall in the same minute.
+		if inMinute == "" || candMinute == "" || inMinute == candMinute {
+			return cand
+		}
+	}
+	return nil
+}
+
 func upsertMessage(tx core.App, in MessageInput, defaultSource, observedAt string) (bool, error) {
 	body := strings.TrimSpace(in.Body)
-	convKey := strings.TrimSpace(in.ConversationURN)
+	convKey := CanonicalConversationKey(in.ConversationURN)
 	if body == "" || convKey == "" {
 		return false, nil
 	}
@@ -757,7 +799,18 @@ func upsertMessage(tx core.App, in MessageInput, defaultSource, observedAt strin
 
 	id := RecordID("messages", natKey)
 	rec, err := tx.FindRecordById("messages", id)
-	isNew := err != nil || rec == nil
+	if err != nil {
+		rec = nil
+	}
+	if rec == nil && evURN != "" {
+		if byEv, err := tx.FindFirstRecordByFilter("messages", "event_urn = {:u}", dbx.Params{"u": evURN}); err == nil && byEv != nil {
+			rec = byEv
+		}
+	}
+	if rec == nil {
+		rec = findMatchingMessageInConversation(tx, convID, body, strings.TrimSpace(in.SenderName), strings.TrimSpace(in.SentAt), evURN)
+	}
+	isNew := rec == nil
 	if isNew {
 		col, err := tx.FindCollectionByNameOrId("messages")
 		if err != nil {

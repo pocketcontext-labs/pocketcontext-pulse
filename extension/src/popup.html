@@ -4,66 +4,106 @@
     <meta charset="utf-8" />
     <title>PocketContext Pulse</title>
     <style>
+      :root {
+        color-scheme: light dark;
+        --pc-bg: #f8f9fa;
+        --pc-surface: #ffffff;
+        --pc-surface-subtle: #f1f3f5;
+        --pc-border: #e2e6ea;
+        --pc-border-strong: #cbd2d9;
+        --pc-text: #182026;
+        --pc-text-muted: #5c6b77;
+        --pc-accent: #275d45;
+        --pc-accent-hover: #1f4c38;
+        --pc-accent-text: #ffffff;
+        --pc-accent-soft: #e9f2ee;
+        --pc-danger: #b42318;
+        --pc-danger-soft: #fef3f2;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --pc-bg: #111518;
+          --pc-surface: #181d21;
+          --pc-surface-subtle: #20272d;
+          --pc-border: #2c353d;
+          --pc-border-strong: #3d4954;
+          --pc-text: #eef2f5;
+          --pc-text-muted: #98a6b3;
+          --pc-accent: #4c9a76;
+          --pc-accent-hover: #5db089;
+          --pc-accent-text: #0c1712;
+          --pc-accent-soft: #1a2d24;
+          --pc-danger: #f97066;
+          --pc-danger-soft: #2e1717;
+        }
+      }
       * { box-sizing: border-box; }
       body {
         margin: 0;
-        width: 350px;
-        background: #020617;
-        color: #f1f5f9;
-        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        width: 356px;
+        background: var(--pc-bg);
+        color: var(--pc-text);
+        font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 13px;
+        -webkit-font-smoothing: antialiased;
       }
-      .wrap { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-      .header { display: flex; align-items: center; justify-content: space-between; }
+      .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+      .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .brand { display: flex; align-items: center; gap: 10px; }
-      .logo {
-        width: 28px; height: 28px; border-radius: 8px;
-        background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35);
-        color: #34d399; display: flex; align-items: center; justify-content: center; font-weight: 700;
-      }
-      .title { font-weight: 600; font-size: 14px; color: #fff; }
-      .sub { font-size: 11px; color: #94a3b8; }
+      .brand-title { font-weight: 600; font-size: 13px; color: var(--pc-text); line-height: 1.2; letter-spacing: -0.01em; }
+      .brand-sub { font-size: 10px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pc-accent); line-height: 1.3; }
       .toggle {
         display: inline-flex; align-items: center; gap: 6px;
-        cursor: pointer; font-size: 12px; color: #cbd5e1;
+        cursor: pointer; font-size: 12px; font-weight: 500; color: var(--pc-text-muted);
       }
+      .toggle input { accent-color: var(--pc-accent); }
       .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
       .stat {
-        background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 8px 10px;
+        background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 10px; padding: 8px 10px;
       }
-      .stat-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
-      .stat-val { font-size: 16px; font-weight: 700; color: #fff; margin-top: 2px; }
-      .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-      label { font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px; }
+      .stat-label { font-size: 10px; font-weight: 500; color: var(--pc-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .stat-val { font-size: 16px; font-weight: 700; color: var(--pc-text); margin-top: 2px; }
+      .card { background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+      label { font-size: 11px; font-weight: 500; color: var(--pc-text-muted); display: block; margin-bottom: 3px; }
       input[type="text"], input[type="password"] {
-        width: 100%; background: #020617; border: 1px solid #334155; border-radius: 8px;
-        color: #f8fafc; padding: 7px 10px; font-size: 12px; outline: none;
+        width: 100%; background: var(--pc-surface); border: 1px solid var(--pc-border-strong); border-radius: 8px;
+        color: var(--pc-text); padding: 7px 10px; font-size: 12px; outline: none; font-family: inherit;
       }
-      input:focus { border-color: #10b981; }
+      input:focus { border-color: var(--pc-accent); box-shadow: 0 0 0 1px var(--pc-accent); }
       .row { display: flex; gap: 8px; }
       button {
-        flex: 1; border: none; border-radius: 8px; padding: 8px 10px;
-        font-size: 12px; font-weight: 600; cursor: pointer;
+        flex: 1; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px;
+        font-size: 12px; font-weight: 500; cursor: pointer; font-family: inherit;
+        transition: background-color 140ms ease, border-color 140ms ease;
       }
-      .btn-primary { background: #10b981; color: #020617; }
-      .btn-primary:hover { background: #34d399; }
-      .btn-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
-      .btn-secondary:hover { background: #334155; }
-      .status { font-size: 11px; border-radius: 8px; padding: 8px 10px; line-height: 1.4; }
-      .status.ok { background: rgba(16, 185, 129, 0.12); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.25); }
-      .status.err { background: rgba(244, 63, 94, 0.12); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.25); }
-      .status.info { background: #0f172a; color: #94a3b8; border: 1px solid #1e293b; }
-      .foot { font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
+      .btn-primary { background: var(--pc-accent); color: var(--pc-accent-text); }
+      .btn-primary:hover { background: var(--pc-accent-hover); }
+      .btn-secondary { background: var(--pc-surface); color: var(--pc-text); border-color: var(--pc-border-strong); }
+      .btn-secondary:hover { background: var(--pc-surface-subtle); }
+      .status { font-size: 11px; border-radius: 8px; padding: 8px 10px; line-height: 1.4; border: 1px solid var(--pc-border); }
+      .status.ok { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
+      .status.err { background: var(--pc-danger-soft); color: var(--pc-danger); border-color: transparent; }
+      .status.info { background: var(--pc-surface); color: var(--pc-text-muted); }
+      .diag { font-size: 11px; color: var(--pc-text-muted); background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 8px; padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .diag-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .btn-mini { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; border-radius: 6px; background: var(--pc-surface-subtle); color: var(--pc-text); border: 1px solid var(--pc-border-strong); cursor: pointer; }
+      .btn-mini:hover { background: var(--pc-border); }
+      .foot { font-size: 11px; color: var(--pc-text-muted); display: flex; justify-content: space-between; }
     </style>
   </head>
   <body>
     <div class="wrap">
       <div class="header">
         <div class="brand">
-          <div class="logo">P</div>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+            <rect x="2" y="2" width="28" height="28" rx="8" fill="var(--pc-accent)" />
+            <path d="M6.8 15.2h3.5l2.5-6.4 3.1 10.6 2.7-6.2 1.9 2h4.7" fill="none" stroke="var(--pc-accent-text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="7.5" y="23.4" width="11.5" height="2.4" rx="1.2" fill="var(--pc-accent-text)" opacity="0.78" />
+            <circle cx="22.5" cy="24.6" r="1.55" fill="var(--pc-accent-text)" />
+          </svg>
           <div>
-            <div class="title">PocketContext Pulse</div>
-            <div class="sub">Passive LinkedIn observer</div>
+            <div class="brand-title">PocketContext</div>
+            <div class="brand-sub">Pulse</div>
           </div>
         </div>
         <label class="toggle">
@@ -89,6 +129,11 @@
 
       <div id="statusBox" class="status info">Browse LinkedIn normally; batches sync automatically.</div>
 
+      <div class="diag">
+        <span id="diagSummary" class="diag-text">Hook: waiting for LinkedIn reload…</span>
+        <button id="copyDiagBtn" class="btn-mini">Copy debug</button>
+      </div>
+
       <div class="row">
         <button id="syncBtn" class="btn-primary">Sync now</button>
         <button id="testBtn" class="btn-secondary">Test connection</button>
@@ -97,7 +142,7 @@
       <div class="card">
         <div>
           <label for="serverUrl">Pulse Server URL</label>
-          <input id="serverUrl" type="text" placeholder="https://dev-pulse-xxx.bigconfig.website" />
+          <input id="serverUrl" type="text" placeholder="https://dev-pulse-xxx.bigconfig.online" />
         </div>
         <div>
           <label for="ingestToken">Write-Only Ingest Token</label>

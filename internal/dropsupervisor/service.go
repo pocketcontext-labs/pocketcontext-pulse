@@ -149,6 +149,7 @@ func fromEnvironment() (*service, error) {
 		if clientIP != "" {
 			p.Out.Header.Set("X-Forwarded-For", clientIP)
 		}
+		rewriteExtensionIngestOrigin(p.In, p.Out)
 	}}
 	return s, nil
 }

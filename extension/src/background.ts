@@ -1,8 +1,18 @@
 // Manifest V3 Background Service Worker for PocketContext Pulse.
 // Owns persistent queue (chrome.storage.local), local dedup ring buffer,
-// Drop sleep/wake-friendly batching, exponential retry, and popup state API.
+// Drop sleep/wake-friendly batching, exponential retry, passive diagnostics,
+// and popup state API.
 
-import type { CapturedVoyagerItem } from "./filter";
+import { classifySurface, type CapturedVoyagerItem, type PulsePageDiag } from "./filter";
+import type {
+  StructuredConnection,
+  StructuredConversation,
+  StructuredMessage,
+  StructuredNotification,
+  StructuredOrganization,
+  StructuredPost,
+  StructuredProfile,
+} from "./flagship";
 
 export interface PulseConfig {
   serverUrl: string;
@@ -20,10 +30,23 @@ export interface PulseStats {
   consecutiveFailures: number;
 }
 
+export interface PulseDiagnostics {
+  contentBoots: number;
+  injectedPings: number;
+  bgCapturesReceived: number;
+  bgDeduped: number;
+  bgDisabledDrops: number;
+  lastContentBootAt: string;
+  lastContentPagePath: string;
+  lastPageDiag: PulsePageDiag | null;
+  pagesBySurface: Record<string, PulsePageDiag>;
+}
+
 const STORAGE_CONFIG = "pulse_config";
 const STORAGE_QUEUE = "pulse_queue";
 const STORAGE_SEEN = "pulse_seen_hashes";
 const STORAGE_STATS = "pulse_stats";
+const STORAGE_DIAG = "pulse_diag";
 
 const MAX_QUEUE_ITEMS = 180;
 const MAX_SEEN_HASHES = 600;
@@ -33,6 +56,8 @@ const FLUSH_ALARM = "pulse_periodic_flush";
 
 let flushing = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let enqueueChain: Promise<void> = Promise.resolve();
+let diagChain: Promise<void> = Promise.resolve();
 
 function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -51,6 +76,20 @@ function defaultStats(): PulseStats {
     lastError: "",
     backoffUntil: 0,
     consecutiveFailures: 0,
+  };
+}
+
+function defaultDiagnostics(): PulseDiagnostics {
+  return {
+    contentBoots: 0,
+    injectedPings: 0,
+    bgCapturesReceived: 0,
+    bgDeduped: 0,
+    bgDisabledDrops: 0,
+    lastContentBootAt: "",
+    lastContentPagePath: "",
+    lastPageDiag: null,
+    pagesBySurface: {},
   };
 }
 
@@ -96,6 +135,22 @@ async function saveStats(stats: PulseStats): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_STATS]: stats });
 }
 
+async function getDiagnostics(): Promise<PulseDiagnostics> {
+  const res = await chrome.storage.local.get(STORAGE_DIAG);
+  return { ...defaultDiagnostics(), ...(res[STORAGE_DIAG] || {}) };
+}
+
+function updateDiagnostics(mutator: (d: PulseDiagnostics) => void): Promise<void> {
+  diagChain = diagChain
+    .then(async () => {
+      const d = await getDiagnostics();
+      mutator(d);
+      await chrome.storage.local.set({ [STORAGE_DIAG]: d });
+    })
+    .catch(() => {});
+  return diagChain;
+}
+
 async function getQueue(): Promise<CapturedVoyagerItem[]> {
   const res = await chrome.storage.local.get(STORAGE_QUEUE);
   return Array.isArray(res[STORAGE_QUEUE]) ? res[STORAGE_QUEUE] : [];
@@ -123,31 +178,49 @@ function scheduleDebounceFlush() {
   }, 20_000);
 }
 
-async function enqueueItem(item: CapturedVoyagerItem) {
-  const cfg = await getConfig();
-  if (!cfg.enabled) return;
+function enqueueItem(item: CapturedVoyagerItem): Promise<void> {
+  enqueueChain = enqueueChain
+    .then(async () => {
+      await updateDiagnostics((d) => {
+        d.bgCapturesReceived += 1;
+      });
+      const cfg = await getConfig();
+      if (!cfg.enabled) {
+        await updateDiagnostics((d) => {
+          d.bgDisabledDrops += 1;
+        });
+        return;
+      }
 
-  const seen = await getSeen();
-  if (seen.includes(item.fingerprint)) return;
-  seen.push(item.fingerprint);
-  await saveSeen(seen);
+      const seen = await getSeen();
+      if (seen.includes(item.fingerprint)) {
+        await updateDiagnostics((d) => {
+          d.bgDeduped += 1;
+        });
+        return;
+      }
+      seen.push(item.fingerprint);
+      await saveSeen(seen);
 
-  const queue = await getQueue();
-  queue.push(item);
-  while (queue.length > MAX_QUEUE_ITEMS) {
-    queue.shift();
-  }
-  await saveQueue(queue);
+      const queue = await getQueue();
+      queue.push(item);
+      while (queue.length > MAX_QUEUE_ITEMS) {
+        queue.shift();
+      }
+      await saveQueue(queue);
 
-  const stats = await getStats();
-  stats.capturedToday += 1;
-  await saveStats(stats);
+      const stats = await getStats();
+      stats.capturedToday += 1;
+      await saveStats(stats);
 
-  if (queue.length >= BATCH_SIZE) {
-    void flushQueue(false);
-  } else {
-    scheduleDebounceFlush();
-  }
+      if (queue.length >= BATCH_SIZE) {
+        void flushQueue(false);
+      } else {
+        scheduleDebounceFlush();
+      }
+    })
+    .catch(() => {});
+  return enqueueChain;
 }
 
 async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: number; remaining: number; error?: string }> {
@@ -175,28 +248,58 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
     let batchBytes = 0;
     for (const item of queue) {
       if (batch.length >= BATCH_SIZE) break;
-      const itemBytes = item.body_text.length + item.url.length + 256;
+      const itemBytes =
+        (item.body_text ? item.body_text.length : item.structured ? JSON.stringify(item.structured).length : 0) +
+        item.url.length +
+        256;
       if (batch.length > 0 && batchBytes + itemBytes > MAX_BATCH_BYTES) break;
       batch.push(item);
       batchBytes += itemBytes;
     }
 
-    const voyagerPayloads = batch
-      .map((item) => {
+    const voyagerPayloads: Array<{ url: string; page_url: string; captured_at: string; body: unknown }> = [];
+    const organizations: StructuredOrganization[] = [];
+    const profiles: StructuredProfile[] = [];
+    const connections: StructuredConnection[] = [];
+    const posts: StructuredPost[] = [];
+    const notifications: StructuredNotification[] = [];
+    const conversations: StructuredConversation[] = [];
+    const messages: StructuredMessage[] = [];
+
+    for (const item of batch) {
+      if (item.kind === "structured" && item.structured) {
+        organizations.push(...item.structured.organizations);
+        profiles.push(...item.structured.profiles);
+        connections.push(...item.structured.connections);
+        posts.push(...item.structured.posts);
+        notifications.push(...item.structured.notifications);
+        if (item.structured.conversations) conversations.push(...item.structured.conversations);
+        if (item.structured.messages) messages.push(...item.structured.messages);
+      } else if (item.body_text) {
         try {
-          return {
+          voyagerPayloads.push({
             url: item.url,
             page_url: item.page_url,
             captured_at: item.captured_at,
             body: JSON.parse(item.body_text),
-          };
+          });
         } catch {
-          return null;
+          // Skip malformed JSON item.
         }
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+      }
+    }
 
-    if (voyagerPayloads.length === 0) {
+    const hasStructured =
+      organizations.length +
+        profiles.length +
+        connections.length +
+        posts.length +
+        notifications.length +
+        conversations.length +
+        messages.length >
+      0;
+
+    if (voyagerPayloads.length === 0 && !hasStructured) {
       const rest = queue.slice(batch.length);
       await saveQueue(rest);
       return { ok: true, upserted: 0, remaining: rest.length };
@@ -205,59 +308,85 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25_000); // generous for Drop cold wake
     try {
+      const reqBody: Record<string, unknown> = {
+        source: "extension",
+        surface: batch[0].surface,
+        page_url: batch[0].page_url,
+        observed_at: new Date().toISOString(),
+      };
+      if (voyagerPayloads.length > 0) reqBody.voyager_payloads = voyagerPayloads;
+      if (organizations.length > 0) reqBody.organizations = organizations;
+      if (profiles.length > 0) reqBody.profiles = profiles;
+      if (connections.length > 0) reqBody.connections = connections;
+      if (posts.length > 0) reqBody.posts = posts;
+      if (notifications.length > 0) reqBody.notifications = notifications;
+      if (conversations.length > 0) reqBody.conversations = conversations;
+      if (messages.length > 0) reqBody.messages = messages;
+
       const resp = await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Pulse-Ingest-Token": cfg.ingestToken,
         },
-        body: JSON.stringify({
-          source: "extension",
-          surface: batch[0].surface,
-          page_url: batch[0].page_url,
-          observed_at: new Date().toISOString(),
-          voyager_payloads: voyagerPayloads,
-        }),
+        body: JSON.stringify(reqBody),
         signal: controller.signal,
       });
 
-      if (resp.status === 401 || resp.status === 403) {
-        stats.lastError = "Ingest token rejected or revoked (HTTP 401). Generate a new token in Pulse.";
-        stats.consecutiveFailures += 1;
-        stats.backoffUntil = Date.now() + 5 * 60_000;
-        await saveStats(stats);
-        return { ok: false, upserted: 0, remaining: queue.length, error: stats.lastError };
+      if (resp.status === 401) {
+        const latestStats = await getStats();
+        latestStats.lastError = "Ingest token rejected or revoked (HTTP 401). Generate a new token in Pulse.";
+        latestStats.consecutiveFailures += 1;
+        latestStats.backoffUntil = Date.now() + 5 * 60_000;
+        await saveStats(latestStats);
+        return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+      }
+
+      if (resp.status === 403) {
+        const detail = (await resp.text().catch(() => "")).trim().slice(0, 120);
+        const latestStats = await getStats();
+        latestStats.lastError = `Server rejected request (HTTP 403${detail ? `: ${detail}` : ""}).`;
+        latestStats.consecutiveFailures += 1;
+        latestStats.backoffUntil = Date.now() + 2 * 60_000;
+        await saveStats(latestStats);
+        return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
       }
 
       if (!resp.ok) {
-        const delayMs = Math.min(300_000, 15_000 * Math.pow(2, stats.consecutiveFailures));
-        stats.lastError = `Server returned HTTP ${resp.status}; retrying automatically`;
-        stats.consecutiveFailures += 1;
-        stats.backoffUntil = Date.now() + delayMs;
-        await saveStats(stats);
-        return { ok: false, upserted: 0, remaining: queue.length, error: stats.lastError };
+        const latestStats = await getStats();
+        const delayMs = Math.min(300_000, 15_000 * Math.pow(2, latestStats.consecutiveFailures));
+        latestStats.lastError = `Server returned HTTP ${resp.status}; retrying automatically`;
+        latestStats.consecutiveFailures += 1;
+        latestStats.backoffUntil = Date.now() + delayMs;
+        await saveStats(latestStats);
+        return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
       }
 
       const data = (await resp.json()) as { items_upserted?: number };
       const upserted = Number(data.items_upserted || 0);
-      const rest = queue.slice(batch.length);
+      // Re-read queue so items captured during fetch are never lost.
+      const latestQueue = await getQueue();
+      const sentFps = new Set(batch.map((b) => b.fingerprint));
+      const rest = latestQueue.filter((item) => !sentFps.has(item.fingerprint));
       await saveQueue(rest);
 
-      stats.upsertedToday += upserted;
-      stats.lastSyncAt = new Date().toISOString();
-      stats.lastError = "";
-      stats.consecutiveFailures = 0;
-      stats.backoffUntil = 0;
-      await saveStats(stats);
+      const latestStats = await getStats();
+      latestStats.upsertedToday += upserted;
+      latestStats.lastSyncAt = new Date().toISOString();
+      latestStats.lastError = "";
+      latestStats.consecutiveFailures = 0;
+      latestStats.backoffUntil = 0;
+      await saveStats(latestStats);
 
       return { ok: true, upserted, remaining: rest.length };
     } catch (err) {
-      const delayMs = Math.min(300_000, 15_000 * Math.pow(2, stats.consecutiveFailures));
-      stats.lastError = err instanceof Error ? err.message : "Network error";
-      stats.consecutiveFailures += 1;
-      stats.backoffUntil = Date.now() + delayMs;
-      await saveStats(stats);
-      return { ok: false, upserted: 0, remaining: queue.length, error: stats.lastError };
+      const latestStats = await getStats();
+      const delayMs = Math.min(300_000, 15_000 * Math.pow(2, latestStats.consecutiveFailures));
+      latestStats.lastError = err instanceof Error ? err.message : "Network error";
+      latestStats.consecutiveFailures += 1;
+      latestStats.backoffUntil = Date.now() + delayMs;
+      await saveStats(latestStats);
+      return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
     } finally {
       clearTimeout(timeoutId);
     }
@@ -310,9 +439,32 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     void enqueueItem(msg.item as CapturedVoyagerItem);
     return false;
   }
+  if (msg.type === "PULSE_CONTENT_BOOT") {
+    void updateDiagnostics((d) => {
+      d.contentBoots += 1;
+      d.lastContentBootAt = new Date().toISOString();
+      d.lastContentPagePath = typeof msg.pagePath === "string" ? msg.pagePath : "";
+    });
+    return false;
+  }
+  if (msg.type === "PULSE_DIAG" && msg.diag) {
+    const pageDiag = msg.diag as PulsePageDiag;
+    void updateDiagnostics((d) => {
+      d.injectedPings += 1;
+      if (!pageDiag.isIframe) {
+        d.lastPageDiag = pageDiag;
+      }
+      if (!d.pagesBySurface) d.pagesBySurface = {};
+      const surf = pageDiag.isIframe
+        ? `iframe:${classifySurface(pageDiag.pagePath || "", "")}`
+        : classifySurface(pageDiag.pagePath || "", "");
+      d.pagesBySurface[surf] = pageDiag;
+    });
+    return false;
+  }
   if (msg.type === "PULSE_GET_STATE") {
-    Promise.all([getConfig(), getStats(), getQueue()]).then(([config, stats, queue]) => {
-      sendResponse({ config, stats, queueLength: queue.length });
+    Promise.all([getConfig(), getStats(), getQueue(), getDiagnostics()]).then(([config, stats, queue, diag]) => {
+      sendResponse({ config, stats, queueLength: queue.length, diag });
     });
     return true;
   }

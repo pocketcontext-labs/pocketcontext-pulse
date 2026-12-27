@@ -84,7 +84,7 @@ var Text = appserver.Text{
 	OTPCodeEmail:    signInCodeEmail,
 }
 
-const oauthBrandHTML = `<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent)"/><path d="M6 17h4.5l2.5-6 3.5 11 2.8-7 2.2 2H26" fill="none" stroke="var(--accent-text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>PocketContext Pulse</span></div>`
+const oauthBrandHTML = `<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent)"/><path d="M6.8 15.2h3.5l2.5-6.4 3.1 10.6 2.7-6.2 1.9 2h4.7" fill="none" stroke="var(--accent-text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="7.5" y="23.4" width="11.5" height="2.4" rx="1.2" fill="var(--accent-text)" opacity="0.78"/><circle cx="22.5" cy="24.6" r="1.55" fill="var(--accent-text)"/></svg><span>PocketContext Pulse</span></div>`
 
 // Observe lists the diagnostic labels of the MCP tools and the routes they call.
 var Observe = mcpobserve.Policy{

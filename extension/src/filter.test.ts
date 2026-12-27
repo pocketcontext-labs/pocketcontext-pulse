@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   classifySurface,
+  explainEntityPayload,
+  explainVoyagerURL,
   fingerprintPayload,
+  isFlagshipWebURL,
   isRelevantVoyagerURL,
   looksLikeEntityPayload,
+  probeBodyStructure,
+  sanitizeUrlForDiagnostics,
 } from "./filter";
 
 describe("Pulse Chrome extension filter", () => {
@@ -17,6 +22,8 @@ describe("Pulse Chrome extension filter", () => {
     expect(isRelevantVoyagerURL("https://www.linkedin.com/li/track")).toBe(false);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/platformTelemetry/events")).toBe(false);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/messaging/presence")).toBe(false);
+    expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/messaging/dash/presenceStatuses")).toBe(false);
+    expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/graphql?queryId=voyagerMessagingDashMessagingSettings.abc")).toBe(false);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/voyagerAdsDash/ads")).toBe(false);
     expect(isRelevantVoyagerURL("https://example.com/api/feed")).toBe(false);
   });
@@ -40,5 +47,35 @@ describe("Pulse Chrome extension filter", () => {
     const fp3 = fingerprintPayload("https://www.linkedin.com/voyager/api/graphql", sample + " ");
     expect(fp1).toBe(fp2);
     expect(fp1).not.toBe(fp3);
+  });
+
+  it("sanitizes diagnostic URLs and explains rejections without leaking PII", () => {
+    expect(sanitizeUrlForDiagnostics("https://www.linkedin.com/in/ada-lovelace/details/experience/")).toBe(
+      "/in/<redacted>/details/experience/",
+    );
+    expect(
+      sanitizeUrlForDiagnostics(
+        "https://www.linkedin.com/voyager/api/graphql?variables=(profileUrn:urn%3Ali%3Afsd_profile%3A123)&queryId=voyagerFeedDashMainFeed.abc",
+      ),
+    ).toBe("/voyager/api/graphql?queryId=voyagerFeedDashMainFeed.abc");
+    expect(explainVoyagerURL("https://www.linkedin.com/flagship-web/rsc-action/actions/pagination")).toEqual({
+      ok: false,
+      reason: "non-voyager",
+    });
+    expect(explainEntityPayload("1:I[1234,[]]")).toEqual({
+      ok: false,
+      reason: "too-short",
+    });
+    expect(explainEntityPayload("1:I[1234,[\"foo\",\"bar\",\"baz\",\"qux\",\"quux\",\"corge\"]]")).toEqual({
+      ok: false,
+      reason: "not-json-obj:1:I[12",
+    });
+    expect(isFlagshipWebURL("https://www.linkedin.com/flagship-web/rsc-action/actions/pagination")).toBe(true);
+    expect(isFlagshipWebURL("https://www.linkedin.com/flagship-web/rsc-action/actions/app-config")).toBe(false);
+    const probe = probeBodyStructure('0:I[12,[]]\n1:{"componentKey":"abc","urn":"urn:li:activity:7123456"}');
+    expect(probe.isText).toBe(true);
+    expect(probe.lineCount).toBe(2);
+    expect(probe.urnCounts["urn:li:activity:"]).toBe(1);
+    expect(probe.keyCounts['"componentKey"']).toBe(1);
   });
 });

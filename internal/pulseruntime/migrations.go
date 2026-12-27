@@ -1,8 +1,12 @@
 package pulseruntime
 
 import (
+	"encoding/json"
 	"errors"
+	"sort"
+	"strings"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -10,6 +14,10 @@ func init() {
 	core.AppMigrations.Register(migrate1810900000PulseSchema, func(app core.App) error {
 		return errors.New("Pulse schema rollback requires a deliberate backup restore.")
 	}, "1810900000_pulse_schema.js")
+
+	core.AppMigrations.Register(migrate1810900100CanonicalizeConversations, func(app core.App) error {
+		return nil
+	}, "1810900100_canonicalize_conversations.js")
 }
 
 func strPtr(s string) *string { return &s }
@@ -309,4 +317,177 @@ func migrate1810900000PulseSchema(app core.App) error {
 	}
 
 	return nil
+}
+
+// migrate1810900100CanonicalizeConversations merges existing conversations that
+// were split across different LinkedIn URN formats (e.g.
+// urn:li:msg_conversation:(urn:li:fsd_profile:...,2-...) vs
+// urn:li:messagingThread:2-... vs urn:li:msg_conversation:2-... vs bare 2-...),
+// re-points their messages, removes DOM-only duplicate messages, and recomputes
+// message_count and latest preview.
+func migrate1810900100CanonicalizeConversations(app core.App) error {
+	convCol, err := app.FindCollectionByNameOrId("conversations")
+	if err != nil {
+		return nil
+	}
+	convs, err := app.FindAllRecords("conversations")
+	if err != nil || len(convs) == 0 {
+		return err
+	}
+
+	groups := map[string][]*core.Record{}
+	for _, c := range convs {
+		key := CanonicalConversationKey(c.GetString("conversation_urn"))
+		if key == "" {
+			key = CanonicalConversationKey(c.GetString("natural_key"))
+		}
+		if key == "" {
+			continue
+		}
+		groups[key] = append(groups[key], c)
+	}
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	return app.RunInTransaction(func(tx core.App) error {
+		for _, canonKey := range keys {
+			group := groups[canonKey]
+			targetID := RecordID("conversations", canonKey)
+
+			var targetRec *core.Record
+			var title, participantNames, firstSeen, lastSeen, lastMsgAt, lastMsgPreview string
+			var participantIDs []string
+			seenPIDs := map[string]bool{}
+
+			for _, rec := range group {
+				if rec.Id == targetID {
+					targetRec = rec
+				}
+				if title == "" {
+					title = strings.TrimSpace(rec.GetString("title"))
+				}
+				participantNames = MergeParticipantNames(participantNames, rec.GetString("participant_names"))
+				firstSeen = MinTimestamp(firstSeen, rec.GetString("first_seen_at"))
+				lastSeen = MaxTimestamp(lastSeen, rec.GetString("last_seen_at"))
+
+				var pids []string
+				_ = json.Unmarshal([]byte(rec.GetString("participant_profile_ids_json")), &pids)
+				for _, pid := range pids {
+					if pid != "" && !seenPIDs[pid] {
+						seenPIDs[pid] = true
+						participantIDs = append(participantIDs, pid)
+					}
+				}
+
+				recLastAt := strings.TrimSpace(rec.GetString("last_message_at"))
+				recPrev := strings.TrimSpace(rec.GetString("last_message_preview"))
+				if recLastAt > lastMsgAt || (recLastAt == lastMsgAt && lastMsgPreview == "" && recPrev != "") {
+					if recLastAt != "" {
+						lastMsgAt = recLastAt
+					}
+					if recPrev != "" {
+						lastMsgPreview = recPrev
+					}
+				} else if lastMsgPreview == "" && recPrev != "" {
+					lastMsgPreview = recPrev
+				}
+			}
+
+			// Re-point messages from all non-target duplicate conversation IDs first.
+			for _, rec := range group {
+				if rec.Id == targetID {
+					continue
+				}
+				if _, err := tx.DB().NewQuery(
+					"UPDATE messages SET conversation_id = {:target} WHERE conversation_id = {:old}",
+				).Bind(dbx.Params{"target": targetID, "old": rec.Id}).Execute(); err != nil {
+					return err
+				}
+				if err := tx.Delete(rec); err != nil {
+					return err
+				}
+			}
+
+			if targetRec == nil {
+				targetRec = core.NewRecord(convCol)
+				targetRec.Id = targetID
+				targetRec.Set("first_seen_at", firstSeen)
+			}
+			targetRec.Set("natural_key", canonKey)
+			targetRec.Set("conversation_urn", canonKey)
+			targetRec.Set("title", title)
+			targetRec.Set("participant_names", participantNames)
+			if participantIDs == nil {
+				participantIDs = []string{}
+			}
+			if b, err := json.Marshal(participantIDs); err == nil {
+				targetRec.Set("participant_profile_ids_json", string(b))
+			}
+			targetRec.Set("first_seen_at", firstSeen)
+			targetRec.Set("last_seen_at", lastSeen)
+
+			// Deduplicate any timestamp-less / URN-less DOM fallback messages that duplicate
+			// an already-captured Voyager message in the same conversation, and recompute
+			// message_count + latest preview from the true messages.
+			msgs, err := tx.FindRecordsByFilter(
+				"messages",
+				"conversation_id = {:cid}",
+				"-sent_at,-created",
+				5000,
+				0,
+				dbx.Params{"cid": targetID},
+			)
+			if err != nil {
+				return err
+			}
+			voyagerBodies := map[string]bool{}
+			for _, m := range msgs {
+				if strings.TrimSpace(m.GetString("event_urn")) != "" {
+					voyagerBodies[strings.TrimSpace(m.GetString("body"))] = true
+				}
+			}
+			keptCount := 0
+			var newestMsg *core.Record
+			for _, m := range msgs {
+				body := strings.TrimSpace(m.GetString("body"))
+				if strings.TrimSpace(m.GetString("event_urn")) == "" && voyagerBodies[body] {
+					if err := tx.Delete(m); err != nil {
+						return err
+					}
+					continue
+				}
+				keptCount++
+				if newestMsg == nil {
+					newestMsg = m
+				} else if m.GetString("sent_at") > newestMsg.GetString("sent_at") {
+					newestMsg = m
+				}
+			}
+			if newestMsg != nil {
+				if sa := strings.TrimSpace(newestMsg.GetString("sent_at")); sa != "" {
+					if sa >= lastMsgAt || lastMsgPreview == "" {
+						lastMsgAt = MaxTimestamp(lastMsgAt, sa)
+						if b := strings.TrimSpace(newestMsg.GetString("body")); b != "" {
+							lastMsgPreview = truncateStr(b, 240)
+						}
+					}
+				} else if lastMsgPreview == "" {
+					if b := strings.TrimSpace(newestMsg.GetString("body")); b != "" {
+						lastMsgPreview = truncateStr(b, 240)
+					}
+				}
+			}
+
+			targetRec.Set("message_count", keptCount)
+			targetRec.Set("last_message_at", lastMsgAt)
+			targetRec.Set("last_message_preview", lastMsgPreview)
+			if err := tx.Save(targetRec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

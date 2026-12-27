@@ -33,6 +33,12 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 		{http.MethodGet, "/api/pulse/portable-backup"},
 		{http.MethodGet, "/api/ingest/ping"},
 		{http.MethodPost, "/api/ingest/batch"},
+		{http.MethodGet, "/favicon.ico"},
+		{http.MethodGet, "/apple-touch-icon.png"},
+		{http.MethodGet, "/icon-192.png"},
+		{http.MethodGet, "/icon-512.png"},
+		{http.MethodGet, "/icon-maskable-512.png"},
+		{http.MethodGet, "/manifest.webmanifest"},
 	}
 	for _, tc := range allowed {
 		if !cfg.Route(tc[0], tc[1]) {

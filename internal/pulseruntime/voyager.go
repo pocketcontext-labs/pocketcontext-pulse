@@ -27,19 +27,57 @@ func ExtractVoyagerBatch(payload VoyagerPayload) IngestBatchRequest {
 		return out
 	}
 
-	// Collect all entity objects from `included` and `data` (and nested elements).
+	// Collect all entity objects from `included`, `data` (recursively for nested
+	// GraphQL responses such as messengerConversationsBySyncToken /
+	// messengerMessagesBySyncToken), and top-level `elements`.
 	entities := make([]map[string]any, 0, 64)
 	byURN := make(map[string]map[string]any, 64)
+	msgParentConv := make(map[string]string)
 
 	addEntity := func(m map[string]any) {
 		if m == nil {
 			return
 		}
 		entities = append(entities, m)
-		for _, k := range []string{"entityUrn", "urn", "objectUrn", "dashEntityUrn"} {
+		for _, k := range []string{"entityUrn", "urn", "objectUrn", "dashEntityUrn", "backendUrn"} {
 			if u := CanonicalURN(strField(m, k)); u != "" {
 				if _, exists := byURN[u]; !exists {
 					byURN[u] = m
+				}
+			}
+		}
+	}
+
+	var walkNested func(v any, enclosingConvURN string, depth int)
+	walkNested = func(v any, enclosingConvURN string, depth int) {
+		if depth > 9 || v == nil {
+			return
+		}
+		switch x := v.(type) {
+		case []any:
+			for _, item := range x {
+				walkNested(item, enclosingConvURN, depth+1)
+			}
+		case map[string]any:
+			typ := strings.ToLower(strField(x, "$type"))
+			urn := firstURN(x, "entityUrn", "urn", "dashEntityUrn", "objectUrn", "backendUrn")
+			looksEntity := urn != "" || typ != "" || x["conversationParticipants"] != nil || x["*conversationParticipants"] != nil || (x["deliveredAt"] != nil && (x["body"] != nil || x["renderContentFallbackText"] != nil))
+			if looksEntity {
+				addEntity(x)
+			}
+			nextConv := enclosingConvURN
+			if isConversationEntity(typ, urn, x) && urn != "" {
+				nextConv = urn
+			}
+			if enclosingConvURN != "" && isMessageEntity(typ, urn, x) && urn != "" {
+				if _, ok := msgParentConv[urn]; !ok {
+					msgParentConv[urn] = enclosingConvURN
+				}
+			}
+			for _, child := range x {
+				switch child.(type) {
+				case map[string]any, []any:
+					walkNested(child, nextConv, depth+1)
 				}
 			}
 		}
@@ -52,22 +90,11 @@ func ExtractVoyagerBatch(payload VoyagerPayload) IngestBatchRequest {
 			}
 		}
 	}
-	if dataMap, ok := rootMap["data"].(map[string]any); ok {
-		addEntity(dataMap)
-		if elems, ok := dataMap["elements"].([]any); ok {
-			for _, item := range elems {
-				if m, ok := item.(map[string]any); ok {
-					addEntity(m)
-				}
-			}
-		}
+	if dataVal, ok := rootMap["data"]; ok {
+		walkNested(dataVal, "", 0)
 	}
 	if elems, ok := rootMap["elements"].([]any); ok {
-		for _, item := range elems {
-			if m, ok := item.(map[string]any); ok {
-				addEntity(m)
-			}
-		}
+		walkNested(elems, "", 0)
 	}
 
 	// Pass 1: Extract organizations & profiles so references resolve cleanly.
@@ -151,7 +178,7 @@ func ExtractVoyagerBatch(payload VoyagerPayload) IngestBatchRequest {
 		}
 
 		// Conversations
-		if isConversationEntity(typ, urn) {
+		if isConversationEntity(typ, urn, e) {
 			if conv, ok := extractVoyagerConversation(e, urn, byURN); ok {
 				if conv.ConversationURN != "" && !convURNSeen[conv.ConversationURN] {
 					convURNSeen[conv.ConversationURN] = true
@@ -162,8 +189,8 @@ func ExtractVoyagerBatch(payload VoyagerPayload) IngestBatchRequest {
 		}
 
 		// Messages
-		if isMessageEntity(typ, urn) {
-			if msg, ok := extractVoyagerMessage(e, urn, byURN); ok {
+		if isMessageEntity(typ, urn, e) {
+			if msg, ok := extractVoyagerMessage(e, urn, byURN, msgParentConv[urn]); ok {
 				key := msg.EventURN
 				if key == "" {
 					key = msg.ConversationURN + ":" + ShortHash(msg.SenderName, msg.SentAt, msg.Body)
@@ -640,56 +667,98 @@ func extractVoyagerComment(e map[string]any, urn string, byURN map[string]map[st
 	}, true
 }
 
-func isConversationEntity(typ, urn string) bool {
-	return strings.Contains(typ, "messaging.conversation") ||
+func isConversationEntity(typ, urn string, e map[string]any) bool {
+	if strings.Contains(typ, "messaging.conversation") ||
+		strings.Contains(typ, "messenger.conversation") ||
 		strings.HasPrefix(urn, "urn:li:msg_conversation:") ||
-		strings.HasPrefix(urn, "urn:li:fs_conversation:")
+		strings.HasPrefix(urn, "urn:li:fs_conversation:") {
+		return true
+	}
+	return urn != "" && (e["conversationParticipants"] != nil || e["*conversationParticipants"] != nil)
 }
 
 func extractVoyagerConversation(e map[string]any, urn string, byURN map[string]map[string]any) (ConversationInput, bool) {
-	if urn == "" {
+	convURN := CanonicalConversationKey(urn)
+	if convURN == "" {
+		convURN = CanonicalConversationKey(strField(e, "backendUrn"))
+	}
+	if convURN == "" {
 		return ConversationInput{}, false
 	}
 	title := strField(e, "title")
 	var participants []ProfileInput
 	var names []string
+	seenNames := map[string]bool{}
+
+	addParticipant := func(pMap map[string]any) {
+		p := extractParticipantFromMessaging(pMap, byURN)
+		if p.FullName != "" || p.MemberURN != "" || p.PublicID != "" {
+			participants = append(participants, p)
+			if p.FullName != "" && !seenNames[p.FullName] {
+				seenNames[p.FullName] = true
+				names = append(names, p.FullName)
+			}
+		}
+	}
 
 	if rawList, ok := e["*conversationParticipants"].([]any); ok {
 		for _, item := range rawList {
 			if ref, ok := item.(string); ok {
 				if pMap := byURN[CanonicalURN(ref)]; pMap != nil {
-					p := extractParticipantFromMessaging(pMap, byURN)
-					if p.FullName != "" || p.MemberURN != "" || p.PublicID != "" {
-						participants = append(participants, p)
-						if p.FullName != "" {
-							names = append(names, p.FullName)
-						}
-					}
+					addParticipant(pMap)
 				}
 			}
 		}
 	}
 	if rawList, ok := e["conversationParticipants"].([]any); ok {
 		for _, item := range rawList {
-			if pMap, ok := item.(map[string]any); ok {
-				p := extractParticipantFromMessaging(pMap, byURN)
-				if p.FullName != "" || p.MemberURN != "" || p.PublicID != "" {
-					participants = append(participants, p)
-					if p.FullName != "" {
-						names = append(names, p.FullName)
-					}
+			switch x := item.(type) {
+			case map[string]any:
+				addParticipant(x)
+			case string:
+				if pMap := byURN[CanonicalURN(x)]; pMap != nil {
+					addParticipant(pMap)
 				}
 			}
 		}
 	}
 
 	lastAt := FormatUnixMillis(int64Field(e, "lastActivityAt", "lastMessageAt"))
+	lastPreview := ""
+	if msgsObj, ok := e["messages"].(map[string]any); ok {
+		if elems, ok := msgsObj["elements"].([]any); ok && len(elems) > 0 {
+			var bestTS int64 = -1
+			for _, rawElem := range elems {
+				m, ok := rawElem.(map[string]any)
+				if !ok {
+					continue
+				}
+				txt := nestedText(m, "body", "text")
+				if txt == "" {
+					txt = nestedText(m, "body")
+				}
+				if txt == "" {
+					txt = strField(m, "renderContentFallbackText")
+				}
+				ts := int64Field(m, "deliveredAt", "createdAt")
+				if txt != "" && (lastPreview == "" || ts > bestTS) {
+					bestTS = ts
+					lastPreview = txt
+					if tsStr := FormatUnixMillis(ts); tsStr != "" {
+						lastAt = MaxTimestamp(lastAt, tsStr)
+					}
+				}
+			}
+		}
+	}
+
 	return ConversationInput{
-		ConversationURN:  urn,
+		ConversationURN:  convURN,
 		Title:            title,
 		ParticipantNames: strings.Join(names, ", "),
 		Participants:     participants,
 		LastMessageAt:    lastAt,
+		LastMessageText:  lastPreview,
 	}, true
 }
 
@@ -712,21 +781,37 @@ func extractParticipantFromMessaging(m map[string]any, byURN map[string]map[stri
 				DetailLevel: "card",
 			}
 		}
+		if org, ok := pt["organization"].(map[string]any); ok {
+			name := nestedText(org, "name")
+			return ProfileInput{
+				MemberURN:   firstURN(m, "hostIdentityUrn", "entityUrn"),
+				FullName:    name,
+				DetailLevel: "ref",
+			}
+		}
 	}
 	u := firstURN(m, "entityUrn", "hostIdentityUrn")
 	if ref := byURN[u]; ref != nil {
+		if _, hasPT := ref["participantType"]; hasPT {
+			return extractParticipantFromMessaging(ref, byURN)
+		}
 		return extractVoyagerProfile(ref, u)
 	}
 	return extractVoyagerProfile(m, u)
 }
 
-func isMessageEntity(typ, urn string) bool {
-	return strings.Contains(typ, "messaging.message") ||
+func isMessageEntity(typ, urn string, e map[string]any) bool {
+	if strings.Contains(typ, "messaging.message") ||
 		strings.Contains(typ, "messaging.event") ||
-		strings.HasPrefix(urn, "urn:li:msg_message:")
+		strings.Contains(typ, "messenger.message") ||
+		strings.HasPrefix(urn, "urn:li:msg_message:") ||
+		strings.HasPrefix(urn, "urn:li:msg_event:") {
+		return true
+	}
+	return e["deliveredAt"] != nil && (e["body"] != nil || e["renderContentFallbackText"] != nil)
 }
 
-func extractVoyagerMessage(e map[string]any, urn string, byURN map[string]map[string]any) (MessageInput, bool) {
+func extractVoyagerMessage(e map[string]any, urn string, byURN map[string]map[string]any, fallbackConvURN string) (MessageInput, bool) {
 	body := nestedText(e, "body", "text")
 	if body == "" {
 		body = nestedText(e, "body")
@@ -735,22 +820,36 @@ func extractVoyagerMessage(e map[string]any, urn string, byURN map[string]map[st
 		body = nestedText(e, "eventContent", "attributedBody", "text")
 	}
 	if body == "" {
+		body = strField(e, "renderContentFallbackText")
+	}
+	if body == "" {
+		body = strField(e, "subject")
+	}
+	if body == "" {
 		return MessageInput{}, false
 	}
 
-	convURN := CanonicalURN(strField(e, "conversationUrn"))
+	convURN := CanonicalConversationKey(strField(e, "conversationUrn"))
 	if convURN == "" {
-		convURN = CanonicalURN(strField(e, "*conversation"))
+		convURN = CanonicalConversationKey(strField(e, "*conversation"))
 	}
 	if convURN == "" {
-		convURN = CanonicalURN(strField(e, "backendConversationUrn"))
+		convURN = CanonicalConversationKey(strField(e, "backendConversationUrn"))
+	}
+	if convURN == "" {
+		if convObj, ok := e["conversation"].(map[string]any); ok {
+			convURN = CanonicalConversationKey(firstURN(convObj, "entityUrn", "backendUrn", "urn"))
+		}
+	}
+	if convURN == "" {
+		convURN = CanonicalConversationKey(fallbackConvURN)
 	}
 	if convURN == "" {
 		return MessageInput{}, false
 	}
 
 	var senderURN, senderPubID, senderURL, senderName string
-	if su, sm := resolveRef(e, byURN, "*sender", "sender", "*from", "from"); su != "" || sm != nil {
+	if su, sm := resolveRef(e, byURN, "*sender", "sender", "*actor", "actor", "*from", "from"); su != "" || sm != nil {
 		senderURN = su
 		if sm != nil {
 			p := extractParticipantFromMessaging(sm, byURN)
