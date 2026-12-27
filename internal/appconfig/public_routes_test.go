@@ -1,0 +1,58 @@
+package appconfig
+
+import (
+	"net/http"
+	"testing"
+)
+
+func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
+	cfg, err := LoadPublicConfig()
+	if err != nil {
+		t.Fatalf("LoadPublicConfig failed: %v", err)
+	}
+
+	// Internal security collections must NEVER be exposed in server.json.
+	for _, secret := range []string{"users", "ingest_tokens", "pulse_settings"} {
+		if cfg.Listed(secret) {
+			t.Fatalf("secret/internal collection %q must NOT be listed in server.json", secret)
+		}
+	}
+
+	// Expected allowed public routes.
+	allowed := [][2]string{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/api/drop/sign-in"},
+		{http.MethodPost, "/api/drop/sign-in"},
+		{http.MethodGet, "/api/context/schema"},
+		{http.MethodPost, "/api/context/query"},
+		{http.MethodPost, "/api/context/search"},
+		{http.MethodPost, "/api/pulse/read"},
+		{http.MethodPost, "/api/pulse/write"},
+		{http.MethodPost, "/api/pulse/agent-write"},
+		{http.MethodPost, "/api/pulse/import-csv"},
+		{http.MethodGet, "/api/pulse/portable-backup"},
+		{http.MethodGet, "/api/ingest/ping"},
+		{http.MethodPost, "/api/ingest/batch"},
+	}
+	for _, tc := range allowed {
+		if !cfg.Route(tc[0], tc[1]) {
+			t.Errorf("expected route %s %s to be allowed", tc[0], tc[1])
+		}
+	}
+
+	// Generic PocketBase REST collection routes and admin routes MUST stay blocked.
+	blocked := [][2]string{
+		{http.MethodGet, "/api/collections/profiles/records"},
+		{http.MethodGet, "/api/collections/ingest_tokens/records"},
+		{http.MethodPost, "/api/collections/ingest_tokens/records"},
+		{http.MethodDelete, "/api/collections/profiles/records/123"},
+		{http.MethodGet, "/_/"},
+		{http.MethodPost, "/api/bundle/token"},
+		{http.MethodPost, "/api/bundle/flush"},
+	}
+	for _, tc := range blocked {
+		if cfg.Route(tc[0], tc[1]) {
+			t.Errorf("expected route %s %s to be blocked", tc[0], tc[1])
+		}
+	}
+}

@@ -1,0 +1,253 @@
+{
+  "authCollection": "users",
+  "tables": {
+    "profiles": [
+      "id",
+      "natural_key",
+      "member_urn",
+      "public_id",
+      "profile_url",
+      "full_name",
+      "first_name",
+      "last_name",
+      "headline",
+      "location",
+      "current_company",
+      "current_title",
+      "about",
+      "industry",
+      "email",
+      "follower_count",
+      "connection_degree",
+      "avatar_url",
+      "detail_level",
+      "notes",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "profile_aliases": [
+      "id",
+      "profile_id",
+      "alias_kind",
+      "alias_value",
+      "first_seen_at",
+      "last_seen_at",
+      "created"
+    ],
+    "organizations": [
+      "id",
+      "natural_key",
+      "org_urn",
+      "slug",
+      "name",
+      "industry",
+      "tagline",
+      "website",
+      "org_url",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "connections": [
+      "id",
+      "natural_key",
+      "profile_id",
+      "connected_at",
+      "connected_precision",
+      "source",
+      "status",
+      "notes",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "posts": [
+      "id",
+      "natural_key",
+      "post_urn",
+      "author_profile_id",
+      "author_org_id",
+      "author_name",
+      "repost_of_urn",
+      "text",
+      "url",
+      "published_at",
+      "published_precision",
+      "reactions_count",
+      "comments_count",
+      "reposts_count",
+      "is_sponsored",
+      "source",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "comments": [
+      "id",
+      "natural_key",
+      "comment_urn",
+      "post_id",
+      "author_profile_id",
+      "author_name",
+      "parent_comment_id",
+      "text",
+      "published_at",
+      "published_precision",
+      "reactions_count",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "conversations": [
+      "id",
+      "natural_key",
+      "conversation_urn",
+      "title",
+      "participant_names",
+      "participant_profile_ids_json",
+      "last_message_at",
+      "last_message_preview",
+      "message_count",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "messages": [
+      "id",
+      "natural_key",
+      "event_urn",
+      "conversation_id",
+      "sender_profile_id",
+      "sender_name",
+      "body",
+      "sent_at",
+      "sent_precision",
+      "is_from_me",
+      "source",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "notifications": [
+      "id",
+      "natural_key",
+      "notification_urn",
+      "kind",
+      "actor_profile_id",
+      "actor_name",
+      "text",
+      "target_url",
+      "occurred_at",
+      "occurred_precision",
+      "is_read",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "ingest_runs": [
+      "id",
+      "source",
+      "surface",
+      "items_received",
+      "items_upserted",
+      "items_skipped",
+      "page_url",
+      "created"
+    ]
+  },
+  "public": {
+    "collections": [
+      "profiles",
+      "profile_aliases",
+      "organizations",
+      "connections",
+      "posts",
+      "comments",
+      "conversations",
+      "messages",
+      "notifications",
+      "ingest_runs"
+    ]
+  },
+  "timeoutMs": 2000,
+  "maxRows": 500,
+  "maxBytes": 1048576,
+  "tracing": {
+    "enabled": false,
+    "service": "pocketcontext-pulse",
+    "delivery": "buffer",
+    "captureSql": true,
+    "maxBytes": 16777216
+  },
+  "search": {
+    "maxIndexBytes": 8388608,
+    "cacheBytes": 67108864,
+    "indexes": {
+      "profiles": {
+        "collection": "profiles",
+        "columns": [
+          "full_name",
+          "headline",
+          "current_company",
+          "current_title",
+          "location",
+          "about",
+          "industry",
+          "notes"
+        ],
+        "snippetColumn": "headline"
+      },
+      "posts": {
+        "collection": "posts",
+        "columns": [
+          "author_name",
+          "text",
+          "url"
+        ],
+        "snippetColumn": "text"
+      },
+      "comments": {
+        "collection": "comments",
+        "columns": [
+          "author_name",
+          "text"
+        ],
+        "snippetColumn": "text"
+      },
+      "messages": {
+        "collection": "messages",
+        "columns": [
+          "sender_name",
+          "body"
+        ],
+        "snippetColumn": "body"
+      },
+      "notifications": {
+        "collection": "notifications",
+        "columns": [
+          "actor_name",
+          "text"
+        ],
+        "snippetColumn": "text"
+      },
+      "organizations": {
+        "collection": "organizations",
+        "columns": [
+          "name",
+          "industry",
+          "tagline"
+        ],
+        "snippetColumn": "tagline"
+      }
+    }
+  }
+}

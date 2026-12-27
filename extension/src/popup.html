@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PocketContext Pulse</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        width: 350px;
+        background: #020617;
+        color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        font-size: 13px;
+      }
+      .wrap { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+      .header { display: flex; align-items: center; justify-content: space-between; }
+      .brand { display: flex; align-items: center; gap: 10px; }
+      .logo {
+        width: 28px; height: 28px; border-radius: 8px;
+        background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35);
+        color: #34d399; display: flex; align-items: center; justify-content: center; font-weight: 700;
+      }
+      .title { font-weight: 600; font-size: 14px; color: #fff; }
+      .sub { font-size: 11px; color: #94a3b8; }
+      .toggle {
+        display: inline-flex; align-items: center; gap: 6px;
+        cursor: pointer; font-size: 12px; color: #cbd5e1;
+      }
+      .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .stat {
+        background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 8px 10px;
+      }
+      .stat-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+      .stat-val { font-size: 16px; font-weight: 700; color: #fff; margin-top: 2px; }
+      .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+      label { font-size: 11px; color: #94a3b8; display: block; margin-bottom: 3px; }
+      input[type="text"], input[type="password"] {
+        width: 100%; background: #020617; border: 1px solid #334155; border-radius: 8px;
+        color: #f8fafc; padding: 7px 10px; font-size: 12px; outline: none;
+      }
+      input:focus { border-color: #10b981; }
+      .row { display: flex; gap: 8px; }
+      button {
+        flex: 1; border: none; border-radius: 8px; padding: 8px 10px;
+        font-size: 12px; font-weight: 600; cursor: pointer;
+      }
+      .btn-primary { background: #10b981; color: #020617; }
+      .btn-primary:hover { background: #34d399; }
+      .btn-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+      .btn-secondary:hover { background: #334155; }
+      .status { font-size: 11px; border-radius: 8px; padding: 8px 10px; line-height: 1.4; }
+      .status.ok { background: rgba(16, 185, 129, 0.12); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.25); }
+      .status.err { background: rgba(244, 63, 94, 0.12); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.25); }
+      .status.info { background: #0f172a; color: #94a3b8; border: 1px solid #1e293b; }
+      .foot { font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="header">
+        <div class="brand">
+          <div class="logo">P</div>
+          <div>
+            <div class="title">PocketContext Pulse</div>
+            <div class="sub">Passive LinkedIn observer</div>
+          </div>
+        </div>
+        <label class="toggle">
+          <input id="enabledToggle" type="checkbox" />
+          <span id="enabledLabel">Active</span>
+        </label>
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-label">Queued</div>
+          <div class="stat-val" id="queueCount">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Captured</div>
+          <div class="stat-val" id="capturedCount">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Upserted</div>
+          <div class="stat-val" id="upsertedCount">0</div>
+        </div>
+      </div>
+
+      <div id="statusBox" class="status info">Browse LinkedIn normally; batches sync automatically.</div>
+
+      <div class="row">
+        <button id="syncBtn" class="btn-primary">Sync now</button>
+        <button id="testBtn" class="btn-secondary">Test connection</button>
+      </div>
+
+      <div class="card">
+        <div>
+          <label for="serverUrl">Pulse Server URL</label>
+          <input id="serverUrl" type="text" placeholder="https://dev-pulse-xxx.bigconfig.website" />
+        </div>
+        <div>
+          <label for="ingestToken">Write-Only Ingest Token</label>
+          <input id="ingestToken" type="password" placeholder="pulse_ing_..." />
+        </div>
+        <button id="saveBtn" class="btn-secondary">Save settings</button>
+      </div>
+
+      <div class="foot">
+        <span id="lastSync">Last sync: —</span>
+        <span>100% passive</span>
+      </div>
+    </div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
