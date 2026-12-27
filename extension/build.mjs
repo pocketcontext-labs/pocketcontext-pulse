@@ -80,10 +80,23 @@ for (const sz of [16, 48, 128]) {
   writeFileSync(`dist/icons/icon${sz}.png`, makeIconPNG(sz));
 }
 
+// Build content scripts as IIFE so they never leak globals into LinkedIn's window.
 await esbuild.build({
   entryPoints: {
     injected: "src/injected.ts",
     content: "src/content.ts",
+  },
+  bundle: true,
+  format: "iife",
+  target: "chrome120",
+  outdir: "dist",
+  minify: false,
+  sourcemap: false,
+});
+
+// Build service worker and popup as ESM modules.
+await esbuild.build({
+  entryPoints: {
     background: "src/background.ts",
     popup: "src/popup.ts",
   },

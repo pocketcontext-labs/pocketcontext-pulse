@@ -1,4 +1,4 @@
-// Runs in the MAIN world of https://www.linkedin.com/* at document_start.
+// Runs in the MAIN world of https://*.linkedin.com/* at document_start.
 // Strictly passive & read-only: NEVER initiates extra requests, NEVER modifies
 // LinkedIn requests/responses, and NEVER mutates the DOM.
 
@@ -46,20 +46,22 @@ if (typeof origFetch === "function") {
           : input?.url || "";
 
     const promise = origFetch.call(this, input, init);
-    if (isRelevantVoyagerURL(reqUrl)) {
-      promise
-        .then((res) => {
-          if (!res.ok) return;
-          const ct = res.headers.get("content-type") || "";
-          if (!ct.includes("json") && !ct.includes("vnd.linkedin")) return;
-          return res
-            .clone()
-            .text()
-            .then((text) => emit(reqUrl, text))
-            .catch(() => {});
-        })
-        .catch(() => {});
-    }
+    promise
+      .then((res) => {
+        if (!res.ok) return;
+        const effectiveUrl = res.url || reqUrl;
+        if (!isRelevantVoyagerURL(effectiveUrl) && !isRelevantVoyagerURL(reqUrl)) return;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (ct && !ct.includes("json") && !ct.includes("vnd.linkedin") && !ct.includes("text/plain")) {
+          return;
+        }
+        return res
+          .clone()
+          .text()
+          .then((text) => emit(effectiveUrl || reqUrl, text))
+          .catch(() => {});
+      })
+      .catch(() => {});
     return promise;
   };
 }
@@ -85,8 +87,17 @@ XMLHttpRequest.prototype.send = function pulseXhrSend(body?: Document | XMLHttpR
   if (isRelevantVoyagerURL(url)) {
     this.addEventListener("load", () => {
       try {
-        if (this.status >= 200 && this.status < 300 && (this.responseType === "" || this.responseType === "text")) {
-          emit(url, this.responseText || "");
+        if (this.status < 200 || this.status >= 300) return;
+        const finalUrl = this.responseURL || url;
+        if (this.responseType === "" || this.responseType === "text") {
+          emit(finalUrl, this.responseText || "");
+        } else if (this.responseType === "json" && this.response) {
+          emit(finalUrl, JSON.stringify(this.response));
+        } else if (this.responseType === "blob" && this.response instanceof Blob) {
+          void this.response
+            .text()
+            .then((t) => emit(finalUrl, t))
+            .catch(() => {});
         }
       } catch {
         // Ignore read failures.

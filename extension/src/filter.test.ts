@@ -12,10 +12,12 @@ describe("Pulse Chrome extension filter", () => {
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/identity/dash/profiles?q=memberIdentity")).toBe(true);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/relationships/dash/connections")).toBe(true);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/messaging/conversations")).toBe(true);
+    expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerThreads.abc")).toBe(true);
 
     expect(isRelevantVoyagerURL("https://www.linkedin.com/li/track")).toBe(false);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/platformTelemetry/events")).toBe(false);
     expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/messaging/presence")).toBe(false);
+    expect(isRelevantVoyagerURL("https://www.linkedin.com/voyager/api/voyagerAdsDash/ads")).toBe(false);
     expect(isRelevantVoyagerURL("https://example.com/api/feed")).toBe(false);
   });
 

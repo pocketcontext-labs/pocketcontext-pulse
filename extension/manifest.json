@@ -8,7 +8,7 @@
     "alarms"
   ],
   "host_permissions": [
-    "https://www.linkedin.com/*",
+    "https://*.linkedin.com/*",
     "https://*.bigconfig.online/*",
     "https://*.bigconfig.website/*",
     "https://*.pocketcontext.store/*",
@@ -24,13 +24,13 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.linkedin.com/*"],
+      "matches": ["https://*.linkedin.com/*"],
       "js": ["injected.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://www.linkedin.com/*"],
+      "matches": ["https://*.linkedin.com/*"],
       "js": ["content.js"],
       "run_at": "document_start",
       "world": "ISOLATED"

@@ -20,16 +20,15 @@ const IGNORED_PATH_PARTS = [
   "/realtime",
   "/voyager/api/voyagerfeeddashbadge",
   "/voyager/api/messaging/presence",
+  "/voyager/api/voyagermessagingdashpresence",
   "/voyager/api/typeahead",
   "/voyager/api/platformtelemetry",
   "/voyager/api/growth/track",
+  "/voyager/api/voyagerads",
   "badgecount",
-  "presence",
   "telemetry",
-  "tracking",
-  "analytics",
-  "ads",
-  "promo",
+  "trackingevents",
+  "eventtracking",
 ];
 
 /**
@@ -51,19 +50,35 @@ export function isRelevantVoyagerURL(rawUrl: string): boolean {
  */
 export function classifySurface(pageUrl: string, apiUrl: string): PulseSurface {
   const combined = `${pageUrl} ${apiUrl}`.toLowerCase();
-  if (combined.includes("/messaging") || combined.includes("messenger") || combined.includes("conversation")) {
+  if (
+    combined.includes("/messaging") ||
+    combined.includes("messenger") ||
+    combined.includes("conversation")
+  ) {
     return "messaging";
   }
   if (combined.includes("/notifications") || combined.includes("notificationcard")) {
     return "notifications";
   }
-  if (combined.includes("/mynetwork") || combined.includes("connection") || combined.includes("relationships")) {
+  if (
+    combined.includes("/mynetwork") ||
+    combined.includes("connection") ||
+    combined.includes("relationships")
+  ) {
     return "network";
   }
-  if (combined.includes("/in/") || combined.includes("identity/dash/profiles") || combined.includes("profile")) {
+  if (
+    combined.includes("/in/") ||
+    combined.includes("identity/dash/profiles") ||
+    combined.includes("profile")
+  ) {
     return "profile";
   }
-  if (combined.includes("/feed") || combined.includes("feed/updates") || combined.includes("social")) {
+  if (
+    combined.includes("/feed") ||
+    combined.includes("feed/updates") ||
+    combined.includes("social")
+  ) {
     return "feed";
   }
   return "mixed";
@@ -98,6 +113,7 @@ export function looksLikeEntityPayload(bodyText: string): boolean {
   return (
     bodyText.includes('"included"') ||
     bodyText.includes('"entityUrn"') ||
-    bodyText.includes('"elements"')
+    bodyText.includes('"elements"') ||
+    bodyText.includes('"data"')
   );
 }
