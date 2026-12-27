@@ -9,6 +9,7 @@
   ],
   "host_permissions": [
     "https://www.linkedin.com/*",
+    "https://*.bigconfig.online/*",
     "https://*.bigconfig.website/*",
     "https://*.pocketcontext.store/*",
     "http://127.0.0.1/*",
