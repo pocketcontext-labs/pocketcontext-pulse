@@ -59,9 +59,23 @@ async function getConfig(): Promise<PulseConfig> {
   return { ...defaultConfig(), ...(res[STORAGE_CONFIG] || {}) };
 }
 
+function normalizeServerOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === "https:" || u.protocol === "http:") {
+      return u.origin;
+    }
+  } catch {
+    // Fall back to trimmed input if partially typed.
+  }
+  return trimmed;
+}
+
 async function setConfig(partial: Partial<PulseConfig>): Promise<PulseConfig> {
   const next = { ...(await getConfig()), ...partial };
-  next.serverUrl = next.serverUrl.trim().replace(/\/+$/, "");
+  next.serverUrl = normalizeServerOrigin(next.serverUrl);
   next.ingestToken = next.ingestToken.trim();
   await chrome.storage.local.set({ [STORAGE_CONFIG]: next });
   return next;
