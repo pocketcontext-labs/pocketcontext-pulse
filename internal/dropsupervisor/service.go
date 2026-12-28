@@ -35,6 +35,7 @@ type service struct {
 	bootstrap                                               bool
 	token                                                   [32]byte
 	wait, hookTimeout, syncInterval                         time.Duration
+	proxyTransport                                          *http.Transport
 	proxy                                                   *httputil.ReverseProxy
 	replica                                                 *replica
 
@@ -131,7 +132,10 @@ func fromEnvironment() (*service, error) {
 		}
 	}
 	target := &url.URL{Scheme: "http", Host: s.backend}
-	s.proxy = &httputil.ReverseProxy{ErrorHandler: proxyError, Rewrite: func(p *httputil.ProxyRequest) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.IdleConnTimeout = 30 * time.Second
+	s.proxyTransport = tr
+	s.proxy = &httputil.ReverseProxy{Transport: tr, ErrorHandler: proxyError, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target)
 		p.Out.Host = p.In.Host
 		peerHost, _, _ := net.SplitHostPort(p.In.RemoteAddr)

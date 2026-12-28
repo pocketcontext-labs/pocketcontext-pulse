@@ -99,6 +99,9 @@ func (s *service) lifecycleEvent(ctx context.Context, event string) (out hookOut
 			}
 			s.frozen = nil
 		}
+		if s.proxyTransport != nil {
+			s.proxyTransport.CloseIdleConnections()
+		}
 		s.setDraining(false)
 	}
 	if event != "sync" {
@@ -121,6 +124,9 @@ func (s *service) lifecycleEvent(ctx context.Context, event string) (out hookOut
 	quiesce := event == "suspend" || event == "terminate"
 	if quiesce {
 		s.setDraining(true)
+		if s.proxyTransport != nil {
+			s.proxyTransport.CloseIdleConnections()
+		}
 	}
 	stage := "drain"
 	err := s.readiness(ctx, quiesce)
@@ -163,6 +169,9 @@ func (s *service) lifecycleEvent(ctx context.Context, event string) (out hookOut
 		}
 	}
 	if quiesce && (event == "suspend" || err != nil) {
+		if s.proxyTransport != nil {
+			s.proxyTransport.CloseIdleConnections()
+		}
 		s.setDraining(false)
 	}
 	if err != nil {
