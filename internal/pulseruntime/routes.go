@@ -49,6 +49,9 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 	}
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		if err := ensureProfilesFTS(e.App); err != nil {
+			return err
+		}
 		registerAuthenticatedRoutes(e)
 		registerIngestRoutes(e)
 		registerPortableBackupRoute(e)

@@ -148,6 +148,7 @@ func (c *PublicConfig) Route(method, path string) bool {
 			"/api/pulse/write",
 			"/api/pulse/agent-write",
 			"/api/pulse/import-csv",
+			"/api/pulse/portable-restore",
 			"/api/ingest/batch",
 			"/api/ingest/track-post",
 			"/api/ingest/avatars":

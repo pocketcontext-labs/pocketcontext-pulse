@@ -76,6 +76,7 @@ import {
   type TrackedPostRow,
 } from "./api";
 import { dataUriToBlobUrl, registerGlobalSearchShortcut } from "./kit";
+import BackupRestoreModal from "./BackupRestoreModal";
 import Brand from "./Brand";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
@@ -954,6 +955,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(() => tabFromHash(window.location.hash));
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [recentRuns, setRecentRuns] = useState<IngestRunRecord[]>([]);
@@ -2657,14 +2659,18 @@ export default function App() {
       </nav>
 
       <div className="px-3 py-2.5 border-t border-[var(--pc-border)] flex items-center justify-between gap-1">
-        <a
-          href="/api/pulse/portable-backup"
+        <button
+          type="button"
+          onClick={() => {
+            setMobileMenu(false);
+            setBackupModalOpen(true);
+          }}
           className="pc-btn pc-btn--ghost pc-btn--sm text-xs min-w-0 truncate"
-          title="Download Portable Backup"
+          title="Backup & Restore"
         >
           <Download size={14} />
           <span className="truncate">Backup</span>
-        </a>
+        </button>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -8479,6 +8485,13 @@ export default function App() {
           </div>
         </div>
       )}
+      <BackupRestoreModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        onRestored={() => {
+          void loadTab(tab);
+        }}
+      />
     </div>
   );
 }

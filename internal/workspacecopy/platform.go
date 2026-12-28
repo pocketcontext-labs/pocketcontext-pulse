@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver"
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 	"github.com/pocketcontext-labs/pocketcontext-core/portablebackup"
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/buildinfo"
 )
@@ -253,6 +254,9 @@ func sanitizeLinksExportDB(ctx context.Context, dbPath string) error {
 			return err
 		}
 	}
+	if err := mirror.ScrubTables(ctx, dbPath, "ingest_tokens", "sync_requests"); err != nil {
+		return err
+	}
 	db, err = openCopy(dbPath, false)
 	if err != nil {
 		return err
@@ -263,6 +267,19 @@ func sanitizeLinksExportDB(ctx context.Context, dbPath string) error {
 		return err
 	}
 	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA trusted_schema = ON"); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`DROP TRIGGER IF EXISTS trg_profiles_fts_ai`,
+		`DROP TRIGGER IF EXISTS trg_profiles_fts_ad`,
+		`DROP TRIGGER IF EXISTS trg_profiles_fts_au`,
+		`DROP TABLE IF EXISTS profiles_fts`,
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
 	if _, err := conn.ExecContext(ctx, "PRAGMA trusted_schema = OFF"); err != nil {
 		return err
 	}

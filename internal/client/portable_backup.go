@@ -12,6 +12,7 @@ import (
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver"
 	"github.com/pocketcontext-labs/pocketcontext-core/atomicfile"
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 	"github.com/pocketcontext-labs/pocketcontext-core/portablebackup"
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/appconfig"
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/pulseruntime"
@@ -98,9 +99,23 @@ func runPortableRestore(p *appserver.Project, a *args, pretty bool) error {
 	if localMode {
 		ownerEmail = appconfig.Identity.LocalAccountEmail
 	}
+	var existingLocalDB string
+	if localMode {
+		liveDB := appserver.NewStore(p).LivePath()
+		if _, err := os.Stat(liveDB); err == nil {
+			existingLocalDB = liveDB
+		} else if _, err := os.Stat(p.DB); err == nil {
+			existingLocalDB = p.DB
+		}
+	}
 	unpublishAll := a.bools["unpublish-all"]
 	if err := pulseruntime.ReconcileRestoredOwner(context.Background(), ext.DBPath, ownerEmail, localMode, unpublishAll); err != nil {
 		return fail(1, "%v", err)
+	}
+	if localMode && existingLocalDB != "" {
+		if err := mirror.PreserveLocalUserAuth(context.Background(), existingLocalDB, ext.DBPath, ownerEmail); err != nil {
+			return fail(1, "preserve local login credentials: %v", err)
+		}
 	}
 
 	prevDir, err := os.MkdirTemp(p.Cache, ".before-restore-")

@@ -577,6 +577,16 @@ export interface SearchResponse {
   hasMore: boolean;
 }
 
+export interface PortableRestoreResult {
+  ok: boolean;
+  app: string;
+  version?: string;
+  format: string;
+  created_at?: string;
+  total_rows: number;
+  tables: Record<string, number>;
+}
+
 export function errorMessage(err: unknown): string {
   if (err && typeof err === "object") {
     const e = err as { response?: { message?: string }; message?: string };
@@ -679,5 +689,68 @@ export const api = {
       body: { index, query, limit },
       fetch: (url, config) => retryReadFetch(url, config),
     });
+  },
+  async downloadPortableBackup(): Promise<void> {
+    const token = pb.authStore.token;
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = token;
+    }
+    const res = await fetch("/api/pulse/portable-backup", {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+    });
+    if (!res.ok) {
+      let msg = `Backup download failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { message?: string };
+        if (body?.message) msg = body.message;
+      } catch {
+        // ignore non-JSON body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
+    const filename =
+      match?.[1]?.trim() || `pocketcontext-pulse-${new Date().toISOString().slice(0, 10)}.zip`;
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  },
+  async restorePortableBackup(file: File): Promise<PortableRestoreResult> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const token = pb.authStore.token;
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = token;
+    }
+    const res = await fetch("/api/pulse/portable-restore", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+    });
+    const data = (await res.json().catch(() => null)) as
+      | (PortableRestoreResult & { message?: string })
+      | null;
+    if (!res.ok) {
+      throw new Error(data?.message || `Backup restore failed (${res.status})`);
+    }
+    if (!data || !data.ok) {
+      throw new Error("Unexpected response from backup restore.");
+    }
+    return data;
   },
 };

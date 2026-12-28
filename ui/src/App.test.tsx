@@ -166,4 +166,61 @@ describe("Pulse UI mirror contracts", () => {
       expect(msgWrap!.querySelector(".pulse-msg-highlight")).toBeTruthy();
     });
   });
+
+  it("opens the Backup & Restore modal from the sidebar Backup button with Download and Restore controls", async () => {
+    vi.spyOn(api, "isSignedIn").mockReturnValue(true);
+    vi.spyOn(api, "onAuthChange").mockReturnValue(() => {});
+    const readSpy = vi.spyOn(api, "read").mockResolvedValue({
+      counts: {},
+      recent_runs: [],
+      items: [],
+      total: 0,
+    });
+    const downloadSpy = vi.spyOn(api, "downloadPortableBackup").mockResolvedValue(undefined);
+    const restoreSpy = vi.spyOn(api, "restorePortableBackup").mockResolvedValue({
+      ok: true,
+      app: "pulse",
+      version: "0.5.2",
+      format: "drop-backup/v1",
+      total_rows: 42,
+      tables: { profiles: 12, posts: 30 },
+    });
+
+    const { container } = render(<App />);
+    const aside = container.querySelector("aside");
+    expect(aside).toBeTruthy();
+
+    const backupBtn = within(aside!).getByRole("button", { name: /Backup/i });
+    fireEvent.click(backupBtn);
+
+    const dialog = screen.getByRole("dialog", { name: /Backup & Restore/i });
+    expect(dialog).toBeTruthy();
+    expect(within(dialog).getAllByText(/drop-backup\/v1/i).length).toBeGreaterThan(0);
+
+    // Download button calls authenticated downloadPortableBackup.
+    const downloadBtn = within(dialog).getByRole("button", { name: /Download Backup/i });
+    fireEvent.click(downloadBtn);
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Restore button stays disabled until a .zip file is chosen, then restores & triggers refresh.
+    const restoreBtn = within(dialog).getByRole("button", { name: /Restore Backup/i });
+    expect((restoreBtn as HTMLButtonElement).disabled).toBe(true);
+
+    const fileInput = within(dialog).getByLabelText(/Backup archive/i) as HTMLInputElement;
+    const mockZip = new File(["PK\x03\x04"], "pulse-backup.zip", { type: "application/zip" });
+    fireEvent.change(fileInput, { target: { files: [mockZip] } });
+    expect((restoreBtn as HTMLButtonElement).disabled).toBe(false);
+
+    const readCallsBefore = readSpy.mock.calls.length;
+    fireEvent.click(restoreBtn);
+    await waitFor(() => {
+      expect(restoreSpy).toHaveBeenCalledWith(mockZip);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByText(/42 rows/i)).toBeTruthy();
+      expect(readSpy.mock.calls.length).toBeGreaterThan(readCallsBefore);
+    });
+  });
 });
