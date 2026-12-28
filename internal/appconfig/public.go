@@ -125,7 +125,7 @@ func (c *PublicConfig) Route(method, path string) bool {
 		switch path {
 		case "/", "/bundle/login", "/bundle/login.js", "/api/bundle/auth-mode",
 			"/api/context/schema", "/api/realtime", "/api/pulse/portable-backup",
-			"/api/ingest/ping":
+			"/api/ingest/ping", "/api/ingest/enrichment-queue", "/api/ingest/avatar-queue", "/api/ingest/sync-requests":
 			return true
 		}
 		if strings.HasPrefix(path, "/assets/") && appserver.ReaderAssetName(strings.TrimPrefix(path, "/assets/")) {
@@ -148,7 +148,9 @@ func (c *PublicConfig) Route(method, path string) bool {
 			"/api/pulse/write",
 			"/api/pulse/agent-write",
 			"/api/pulse/import-csv",
-			"/api/ingest/batch":
+			"/api/ingest/batch",
+			"/api/ingest/track-post",
+			"/api/ingest/avatars":
 			return true
 		}
 	}

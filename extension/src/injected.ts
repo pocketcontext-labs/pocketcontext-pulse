@@ -189,6 +189,24 @@ function recordDrop(reason: string) {
   diag.dropReasons[reason] = (diag.dropReasons[reason] || 0) + 1;
 }
 
+function signalRateLimit(status: number, url: string) {
+  if (status !== 429 && status !== 999) return;
+  try {
+    window.postMessage(
+      {
+        source: MSG_SOURCE,
+        rateLimit: {
+          status,
+          path: sanitizeUrlForDiagnostics(url),
+        },
+      },
+      window.location.origin,
+    );
+  } catch {
+    // Ignore cross-origin errors silently.
+  }
+}
+
 function recordEvent(ev: PulseDiagEvent) {
   diag.recent.push(ev);
   if (diag.recent.length > MAX_DIAG_EVENTS) {
@@ -201,6 +219,9 @@ function emitStructured(kind: "fetch" | "bpr", url: string, rawText: string, sta
   const pageUrl = window.location.href;
   const structured = extractFlagshipBatch(rawText, url, pageUrl);
   const count = countStructuredEntities(structured);
+  const isCreatorPage =
+    pageUrl.toLowerCase().includes("/creator/grow/manage-content/posts") ||
+    pageUrl.toLowerCase().includes("/analytics/creator/");
   if (count === 0) {
     recordDrop("flagship-no-entities");
     recordEvent({
@@ -234,6 +255,7 @@ function emitStructured(kind: "fetch" | "bpr", url: string, rawText: string, sta
     contentType,
     bytes: serialized.length,
     decision: `flagship-emitted:p=${structured.profiles.length},c=${structured.connections.length},post=${structured.posts.length},o=${structured.organizations.length},n=${structured.notifications.length}`,
+    probe: isCreatorPage && structured.posts.length === 0 && rawText.length > 2000 ? probeBodyStructure(rawText) : undefined,
   });
   try {
     window.postMessage({ source: MSG_SOURCE, item }, window.location.origin);
@@ -302,6 +324,9 @@ if (typeof origFetch === "function") {
     promise
       .then((res) => {
         const effectiveUrl = res.url || reqUrl;
+        if (res.status === 429 || res.status === 999) {
+          signalRateLimit(res.status, effectiveUrl);
+        }
         const ct = (res.headers.get("content-type") || "").toLowerCase();
         const urlCheck = explainVoyagerURL(effectiveUrl);
         const reqCheck = urlCheck.ok ? urlCheck : explainVoyagerURL(reqUrl);
@@ -424,6 +449,9 @@ xhrSendRef = function pulseXhrSend(this: XMLHttpRequest, body?: Document | XMLHt
   this.addEventListener("load", () => {
     try {
       const finalUrl = this.responseURL || url;
+      if (this.status === 429 || this.status === 999) {
+        signalRateLimit(this.status, finalUrl);
+      }
       const ct = (this.getResponseHeader("content-type") || "").toLowerCase().split(";")[0];
       const urlCheck = explainVoyagerURL(finalUrl);
       const reqCheck = urlCheck.ok ? urlCheck : explainVoyagerURL(url);
@@ -505,12 +533,15 @@ function scanEmbeddedBprBlocks() {
     emit("bpr", `ssr://linkedin/${node.id}`, text, 200, "ssr/bpr");
   }
 
-  // Passively read Flagship SSR chunks already pushed into window.__como_rehydration__
+  // Passively read Flagship SSR chunks already pushed into window.__como_rehydration__.
+  // LinkedIn slices long Flight lines across multiple 4KB .push() calls without
+  // newlines between slices (while complete lines already end with '\n'), so we
+  // MUST concatenate with "" instead of "\n" to avoid corrupting JSON strings.
   try {
     const win = window as unknown as { __como_rehydration__?: unknown };
     const como = win.__como_rehydration__;
     if (Array.isArray(como) && como.length > 0) {
-      const joined = como.filter((c): c is string => typeof c === "string").join("\n");
+      const joined = como.filter((c): c is string => typeof c === "string").join("");
       if (joined.length >= 200) {
         const fp = fingerprintPayload(window.location.pathname, joined);
         if (!seenComoHashes.has(fp)) {
@@ -527,21 +558,79 @@ function scanEmbeddedBprBlocks() {
   pushDiag(true);
 }
 
-function scanPassiveDOM() {
+let lastCreatorDomProbePath = "";
+
+function probeCreatorDomStructure(pageUrl: string) {
+  const low = pageUrl.toLowerCase();
+  if (!low.includes("/creator/grow/manage-content/posts") && !low.includes("/analytics/creator/")) {
+    return;
+  }
+  const path = sanitizeUrlForDiagnostics(pageUrl);
+  if (lastCreatorDomProbePath === path) return;
+  lastCreatorDomProbePath = path;
+
+  const main = document.querySelector("main") || document.body;
+  if (!main) return;
+  const hrefShapes: Record<string, number> = {};
+  for (const a of Array.from(main.querySelectorAll("a[href]")).slice(0, 120)) {
+    const raw = a.getAttribute("href") || "";
+    const shape = sanitizeUrlForDiagnostics(raw).slice(0, 70);
+    if (shape) hrefShapes[shape] = (hrefShapes[shape] || 0) + 1;
+  }
+  const ckPrefixes: Record<string, number> = {};
+  for (const el of Array.from(main.querySelectorAll("[componentkey]")).slice(0, 120)) {
+    const ck = (el.getAttribute("componentkey") || "").replace(/[0-9a-f]{8,}/gi, "<id>").slice(0, 48);
+    if (ck) ckPrefixes[ck] = (ckPrefixes[ck] || 0) + 1;
+  }
+  const textSample = (main.textContent || "");
+  const hasImpr = /impressions?|impressioni/i.test(textSample);
+  const topHrefs = Object.entries(hrefShapes)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10);
+  const topCks = Object.entries(ckPrefixes)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10);
+  recordEvent({
+    kind: "bpr",
+    path: sanitizeUrlForDiagnostics(`dom://linkedin${window.location.pathname}`),
+    status: 200,
+    contentType: "dom/probe",
+    bytes: textSample.length,
+    decision: `dom-creator-empty:tr=${main.querySelectorAll("tr").length},art=${main.querySelectorAll("article").length},li=${main.querySelectorAll("li").length},row=${main.querySelectorAll('[role="row"]').length},impr=${hasImpr ? 1 : 0}`,
+    probe: {
+      bytes: textSample.length,
+      isText: true,
+      lineCount: 0,
+      lineTags: [],
+      urnCounts: {},
+      keyCounts: {},
+      topTypes: topHrefs,
+      topComponentKeys: topCks,
+    },
+  });
+}
+
+function scanPassiveDOM(force = false): number {
   try {
     const isTop = window === window.top;
     // Inside /preload/ iframe, only scan when Messaging DOM is present.
     if (!isTop && !window.location.href.toLowerCase().includes("/messaging") && !document.querySelector(".msg-s-message-list")) {
-      return;
+      return 0;
     }
     const pageUrl = window.location.href;
     const structured = extractStructuredBatchFromDOM(document, pageUrl);
+    const commentsCount = structured.comments?.length || 0;
     const count = countStructuredEntities(structured);
-    if (count === 0) return;
+    if (count === 0) {
+      if (isTop && document.readyState === "complete") {
+        probeCreatorDomStructure(pageUrl);
+      }
+      return 0;
+    }
 
     const serialized = JSON.stringify(structured);
     const fp = fingerprintPayload(`dom://${window.location.pathname}`, serialized);
-    if (seenDomHashes.has(fp)) return;
+    if (!force && seenDomHashes.has(fp)) return commentsCount;
     seenDomHashes.add(fp);
 
     const item: CapturedVoyagerItem = {
@@ -550,7 +639,7 @@ function scanPassiveDOM() {
       page_url: pageUrl,
       captured_at: new Date().toISOString(),
       surface: classifySurface(pageUrl, pageUrl),
-      fingerprint: fp,
+      fingerprint: force ? `${fp}:${Date.now()}` : fp,
       body_text: "",
       structured,
     };
@@ -561,13 +650,26 @@ function scanPassiveDOM() {
       status: 200,
       contentType: "dom/passive",
       bytes: serialized.length,
-      decision: `dom-emitted:p=${structured.profiles.length},c=${structured.connections.length},post=${structured.posts.length},n=${structured.notifications.length},m=${structured.messages?.length || 0}`,
+      decision: `dom-emitted:p=${structured.profiles.length},c=${structured.connections.length},post=${structured.posts.length},cm=${commentsCount},o=${structured.organizations.length},n=${structured.notifications.length},m=${structured.messages?.length || 0}`,
     });
     window.postMessage({ source: MSG_SOURCE, item }, window.location.origin);
+    return commentsCount;
   } catch {
     // Never disturb LinkedIn rendering on DOM read errors.
+    return 0;
   }
 }
+
+// Allow content.ts to trigger an explicit read-only DOM rescan after the user
+// clicks "Collect comments" to expand paginated comments on a post page.
+window.addEventListener("message", (event) => {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  const data = event.data as { source?: string; type?: string } | null;
+  if (data?.source === "pocketcontext-pulse-iso" && data.type === "RESCAN_DOM") {
+    const commentsCount = scanPassiveDOM(true);
+    window.postMessage({ source: MSG_SOURCE, type: "RESCAN_RESULT", commentsCount }, window.location.origin);
+  }
+});
 
 // Send initial boot pings after content.ts attaches its message listener.
 setTimeout(() => pushDiag(true), 100);
@@ -580,13 +682,18 @@ if (document.readyState === "loading") {
     setTimeout(() => {
       scanEmbeddedBprBlocks();
       scanPassiveDOM();
-    }, 1500);
+    }, 700);
+    setTimeout(() => {
+      scanEmbeddedBprBlocks();
+      scanPassiveDOM();
+    }, 1600);
     setTimeout(scanPassiveDOM, 3500);
   });
 } else {
   scanEmbeddedBprBlocks();
-  setTimeout(scanPassiveDOM, 1000);
-  setTimeout(scanPassiveDOM, 3000);
+  setTimeout(scanPassiveDOM, 700);
+  setTimeout(scanPassiveDOM, 1600);
+  setTimeout(scanPassiveDOM, 3200);
 }
 
 // Re-scan gently on passive user scroll (debounced, strictly read-only) so

@@ -352,6 +352,7 @@ func extractVoyagerOrg(e map[string]any, urn string) OrganizationInput {
 		Tagline:  strField(e, "tagline"),
 		Website:  strField(e, "companyPageUrl"),
 		OrgURL:   canonical,
+		LogoURL:  extractVoyagerAvatarURL(e),
 	}
 }
 
@@ -370,6 +371,78 @@ func isProfileEntity(typ, urn string, e map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// extractVoyagerAvatarURL extracts a signed https://media.licdn.com/dms/image/...
+// profile photo URL from Voyager's VectorImage structure (picture / profilePicture /
+// displayImageReference.vectorImage), picking a ~200px artifact when available.
+func extractVoyagerAvatarURL(e map[string]any) string {
+	var findVectorImage func(v any, depth int) (string, []any)
+	findVectorImage = func(v any, depth int) (string, []any) {
+		if depth > 6 || v == nil {
+			return "", nil
+		}
+		m, ok := v.(map[string]any)
+		if !ok {
+			return "", nil
+		}
+		if root, ok := m["rootUrl"].(string); ok && strings.HasPrefix(strings.ToLower(strings.TrimSpace(root)), "https://media.licdn.com/dms/image/") {
+			if arts, ok := m["artifacts"].([]any); ok && len(arts) > 0 {
+				return strings.TrimSpace(root), arts
+			}
+		}
+		for _, k := range []string{
+			"vectorImage",
+			"displayImageReference",
+			"displayImageWithFrameReferenceUnion",
+			"displayImageReferenceResolutionResult",
+			"originalImageReference",
+			"logoResolutionResult",
+			"logoV2",
+			"logo",
+			"profilePicture",
+			"picture",
+			"image",
+			"com.linkedin.common.VectorImage",
+		} {
+			if child, exists := m[k]; exists && child != nil {
+				if root, arts := findVectorImage(child, depth+1); root != "" {
+					return root, arts
+				}
+			}
+		}
+		return "", nil
+	}
+
+	root, arts := findVectorImage(e, 0)
+	if root == "" || len(arts) == 0 {
+		return ""
+	}
+	bestSeg := ""
+	bestDiff := 1_000_000
+	for _, a := range arts {
+		am, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		seg := strings.TrimSpace(strField(am, "fileIdentifyingUrlPathSegment"))
+		if seg == "" {
+			continue
+		}
+		w := intField(am, "width")
+		diff := w - 200
+		if diff < 0 {
+			diff = -diff
+		}
+		if bestSeg == "" || (w > 0 && diff < bestDiff) {
+			bestSeg = seg
+			bestDiff = diff
+		}
+	}
+	if bestSeg == "" {
+		return ""
+	}
+	return root + bestSeg
 }
 
 func extractVoyagerProfile(e map[string]any, urn string) ProfileInput {
@@ -395,6 +468,7 @@ func extractVoyagerProfile(e map[string]any, urn string) ProfileInput {
 	if location == "" {
 		location = nestedText(e, "geoLocationName")
 	}
+	avatarURL := extractVoyagerAvatarURL(e)
 
 	detail := "card"
 	if about != "" || strField(e, "industryName") != "" || e["profileTopPosition"] != nil || e["experience"] != nil {
@@ -415,6 +489,7 @@ func extractVoyagerProfile(e map[string]any, urn string) ProfileInput {
 		About:            about,
 		Industry:         strField(e, "industryName"),
 		ConnectionDegree: strField(e, "distance"),
+		AvatarURL:        avatarURL,
 		DetailLevel:      detail,
 	}
 }
@@ -536,13 +611,17 @@ func extractVoyagerPost(e map[string]any, urn string, byURN map[string]map[strin
 	}
 
 	// Social counts (may be inline or referenced via *socialDetail)
-	reactions, comments, reposts := 0, 0, 0
+	reactions, comments, reposts, impressions := 0, 0, 0, 0
 	if _, sd := resolveRef(e, byURN, "*socialDetail", "socialDetail"); sd != nil {
 		if _, counts := resolveRef(sd, byURN, "*totalSocialActivityCounts", "totalSocialActivityCounts"); counts != nil {
 			reactions = intField(counts, "numLikes", "reactionTypeCounts")
 			comments = intField(counts, "numComments")
 			reposts = intField(counts, "numShares")
+			impressions = intField(counts, "numImpressions", "impressionCount", "impressions")
 		}
+	}
+	if impressions == 0 {
+		impressions = intField(e, "numImpressions", "impressionCount", "impressions")
 	}
 
 	repostOf := ""
@@ -580,6 +659,7 @@ func extractVoyagerPost(e map[string]any, urn string, byURN map[string]map[strin
 		ReactionsCount:     reactions,
 		CommentsCount:      comments,
 		RepostsCount:       reposts,
+		ImpressionsCount:   impressions,
 		IsSponsored:        isSponsored,
 		Source:             "extension",
 	}, true

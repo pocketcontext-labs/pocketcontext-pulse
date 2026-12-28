@@ -7,7 +7,27 @@ export interface StructuredOrganization {
   org_urn?: string;
   slug?: string;
   name?: string;
+  industry?: string;
+  tagline?: string;
+  website?: string;
   org_url?: string;
+  logo_url?: string;
+  logo_data?: string;
+}
+
+export interface StructuredExperience {
+  title: string;
+  company_name: string;
+  company_slug?: string;
+  company_url?: string;
+  company_logo_url?: string;
+  employment_type?: string;
+  date_range?: string;
+  duration?: string;
+  location?: string;
+  description?: string;
+  skills?: string[];
+  is_current?: boolean;
 }
 
 export interface StructuredProfile {
@@ -26,7 +46,10 @@ export interface StructuredProfile {
   follower_count?: number;
   connection_degree?: string;
   avatar_url?: string;
+  avatar_data?: string;
   detail_level?: "ref" | "card" | "full";
+  experiences?: StructuredExperience[];
+  experiences_synced?: boolean;
 }
 
 export interface StructuredConnection {
@@ -40,6 +63,21 @@ export interface StructuredConnection {
   connected_at?: string;
   connected_precision?: string;
   status?: string;
+  source?: string;
+}
+
+export interface StructuredFollow {
+  direction: "follower" | "following";
+  profile_urn?: string;
+  profile_public_id?: string;
+  profile_url?: string;
+  profile_name?: string;
+  headline?: string;
+  current_company?: string;
+  current_title?: string;
+  avatar_url?: string;
+  avatar_data?: string;
+  is_mutual?: boolean;
   source?: string;
 }
 
@@ -78,19 +116,25 @@ export function lookupProfileIdentity(slug: string): ProfileIdentityHint | undef
  * Conservatively extracts current_title and current_company from common LinkedIn
  * headline formats such as "Founder at PocketContext | ..." or "CTO @ Acme".
  */
+const WORK_MODE_NOISE = /^(?:on-?site|remote|hybrid|full-?time|part-?time|contract|self-?employed|freelance|internship|seasonal)$/i;
+
 export function parseRoleFromHeadline(headline?: string): { title?: string; company?: string } {
   if (!headline) return {};
-  // Take first clause before pipe / bullet / middot / em-dash separators.
-  const firstClause = headline.split(/\s*(?:\||•|·|—)\s*/)[0]?.trim() || "";
-  if (!firstClause || firstClause.length > 120) return {};
-  const m = /^(.{2,60}?)\s+(?:at|@|presso)\s+(.{2,60})$/i.exec(firstClause);
-  if (!m) return {};
-  const title = m[1].trim().replace(/[,;:-]+$/, "").trim();
-  const company = m[2].trim().replace(/[,;:-]+$/, "").trim();
-  if (!title || !company) return {};
-  // Avoid matching sentences like "Looking at ..." or "Working at home"
-  if (/^(looking|working|speaking|building|helping|passionate)\b/i.test(title)) return {};
-  return { title, company };
+  const clauses = headline.split(/\s*(?:\||•|·|—)\s*/);
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (!clause || clause.length > 120) continue;
+    const m = /^(.{2,60}?)\s+(?:at|@|presso)\s+(.{2,60})$/i.exec(clause);
+    if (!m) continue;
+    const title = m[1].trim().replace(/[,;:-]+$/, "").trim();
+    const company = m[2].trim().replace(/[,;:-]+$/, "").trim();
+    if (!title || !company) continue;
+    if (WORK_MODE_NOISE.test(company)) continue;
+    // Avoid matching sentences like "Looking at ..." or "Working at home"
+    if (/^(looking|working|speaking|building|helping|passionate)\b/i.test(title)) continue;
+    return { title, company };
+  }
+  return {};
 }
 
 export interface StructuredPost {
@@ -108,8 +152,30 @@ export interface StructuredPost {
   reactions_count?: number;
   comments_count?: number;
   reposts_count?: number;
+  impressions_count?: number;
   is_sponsored?: boolean;
+  is_mine?: boolean;
+  analytics_updated_at?: string;
   source?: string;
+}
+
+export interface StructuredComment {
+  comment_urn?: string;
+  post_urn?: string;
+  post_url?: string;
+  parent_comment_urn?: string;
+  parent_author_public_id?: string;
+  parent_author_name?: string;
+  parent_text_prefix?: string;
+  author_profile_urn?: string;
+  author_public_id?: string;
+  author_profile_url?: string;
+  author_name?: string;
+  author_headline?: string;
+  text: string;
+  published_at?: string;
+  published_precision?: string;
+  reactions_count?: number;
 }
 
 export interface StructuredNotification {
@@ -153,7 +219,9 @@ export interface StructuredBatch {
   organizations: StructuredOrganization[];
   profiles: StructuredProfile[];
   connections: StructuredConnection[];
+  follows?: StructuredFollow[];
   posts: StructuredPost[];
+  comments?: StructuredComment[];
   notifications: StructuredNotification[];
   conversations?: StructuredConversation[];
   messages?: StructuredMessage[];
@@ -164,7 +232,9 @@ export function countStructuredEntities(b: StructuredBatch): number {
     b.organizations.length +
     b.profiles.length +
     b.connections.length +
+    (b.follows?.length || 0) +
     b.posts.length +
+    (b.comments?.length || 0) +
     b.notifications.length +
     (b.conversations?.length || 0) +
     (b.messages?.length || 0)
@@ -318,8 +388,19 @@ function normalizeProfileSlug(rawUrl?: string, rawVanity?: string): { slug: stri
       // Ignore invalid URL.
     }
   }
-  slug = slug.toLowerCase();
-  if (!slug || slug === "<redacted>" || slug.startsWith(":")) {
+  // Preserve exact case for LinkedIn opaque base64 member IDs (ACoAA.../ACwAA...);
+  // lowercasing them produces 404 "This page doesn't exist" on LinkedIn.
+  if (!/^AC[ow][A-Za-z0-9_-]{18,}$/.test(slug)) {
+    slug = slug.toLowerCase();
+  }
+  if (
+    !slug ||
+    slug === "<redacted>" ||
+    slug === "me" ||
+    slug === "unavailable" ||
+    slug === "unknown" ||
+    slug.startsWith(":")
+  ) {
     return { slug: "", url: "" };
   }
   return {
@@ -363,8 +444,32 @@ function normalizeProfileURN(raw?: string): string {
 
 function extractPostURN(raw?: string): string {
   if (!raw) return "";
-  const m = /(urn:li:(?:activity|ugcPost|share):\d{15,20})/.exec(raw);
-  return m ? m[1] : "";
+  let s = raw;
+  if (s.includes("%3A") || s.includes("%3a")) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      // keep raw
+    }
+  }
+  const m = /(urn:li:(?:activity|ugcPost|share):\d{15,20})/i.exec(s);
+  if (m) {
+    let urn = m[1];
+    if (urn.toLowerCase().startsWith("urn:li:ugcpost:")) {
+      urn = `urn:li:ugcPost:${urn.slice("urn:li:ugcpost:".length)}`;
+    } else if (urn.toLowerCase().startsWith("urn:li:activity:")) {
+      urn = `urn:li:activity:${urn.slice("urn:li:activity:".length)}`;
+    } else if (urn.toLowerCase().startsWith("urn:li:share:")) {
+      urn = `urn:li:share:${urn.slice("urn:li:share:".length)}`;
+    }
+    return urn;
+  }
+  const slugMatch = /(?:^|[-/])(activity|share|ugcpost)[-: ](\d{15,20})\b/i.exec(s);
+  if (slugMatch) {
+    const kind = slugMatch[1].toLowerCase() === "ugcpost" ? "ugcPost" : slugMatch[1].toLowerCase();
+    return `urn:li:${kind}:${slugMatch[2]}`;
+  }
+  return "";
 }
 
 function tryDecodeBase64PostURN(ck: string): string {
@@ -408,6 +513,11 @@ const UI_CHROME_TEXTS = new Set([
   "report post",
   "promoted",
   "sponsored",
+  "feed post",
+  "boost",
+  "boost post",
+  "view analytics",
+  "visualizza analisi",
   "1st",
   "2nd",
   "3rd",
@@ -418,6 +528,7 @@ const UI_CHROME_TEXTS = new Set([
   "• 3rd+",
   "• following",
   "• you",
+  "· you",
   "you",
 ]);
 
@@ -581,23 +692,27 @@ interface SubtreeHints {
   orgLinks: Array<{ slug: string; url: string; urn: string }>;
   postURNs: string[];
   isSponsored: boolean;
+  isMine: boolean;
   connectedOnText: string;
   commentaryTexts: string[];
   allTexts: string[];
-  counts: { reactions: number; comments: number; reposts: number };
+  counts: { reactions: number; comments: number; reposts: number; impressions: number };
 }
 
-function parseCountLabel(s: string): { kind: "reactions" | "comments" | "reposts"; n: number } | null {
+function parseCountLabel(s: string): { kind: "reactions" | "comments" | "reposts" | "impressions"; n: number } | null {
   const lower = s.trim().toLowerCase();
-  const m = /^([\d,.]+)\s*(k|m)?\s*(reactions?|likes?|comments?|reposts?)$/i.exec(lower);
+  const m = /^([\d,.]+)\s*(k|m)?\s*(reactions?|likes?|comments?|reposts?|impressions?|impressioni|views?|visualizzazioni|commenti|diffusioni|reazioni)$/i.exec(lower);
   if (!m) return null;
   let num = Number.parseFloat(m[1].replace(/,/g, ""));
   if (!Number.isFinite(num)) return null;
   if (m[2] === "k") num *= 1000;
   if (m[2] === "m") num *= 1_000_000;
   const rounded = Math.round(num);
+  if (m[3].startsWith("impres") || m[3].startsWith("view") || m[3].startsWith("visualiz")) {
+    return { kind: "impressions", n: rounded };
+  }
   if (m[3].startsWith("comment")) return { kind: "comments", n: rounded };
-  if (m[3].startsWith("repost")) return { kind: "reposts", n: rounded };
+  if (m[3].startsWith("repost") || m[3].startsWith("diffus")) return { kind: "reposts", n: rounded };
   return { kind: "reactions", n: rounded };
 }
 
@@ -619,10 +734,11 @@ function inspectSubtree(
     orgLinks: [],
     postURNs: [],
     isSponsored: false,
+    isMine: false,
     connectedOnText: "",
     commentaryTexts: [],
     allTexts: [],
-    counts: { reactions: 0, comments: 0, reposts: 0 },
+    counts: { reactions: 0, comments: 0, reposts: 0, impressions: 0 },
   };
   const seenProfiles = new Set<string>();
   const seenOrgs = new Set<string>();
@@ -645,12 +761,20 @@ function inspectSubtree(
       if (lower === "promoted" || lower === "sponsored" || lower === "sponsorizzato") {
         hints.isSponsored = true;
       }
+      if (
+        lower === "view analytics" ||
+        lower === "visualizza analisi" ||
+        lower.includes("/analytics/post-summary/")
+      ) {
+        hints.isMine = true;
+      }
       if (/connected on\s+[a-z]+\s+\d/i.test(node) && !hints.connectedOnText) {
         hints.connectedOnText = node.trim();
       }
       const cnt = parseCountLabel(node);
       if (cnt) {
         hints.counts[cnt.kind] = Math.max(hints.counts[cnt.kind], cnt.n);
+        if (cnt.kind === "impressions" && cnt.n > 0) hints.isMine = true;
       }
       const pUrn = extractPostURN(node);
       if (pUrn && !seenPosts.has(pUrn)) {
@@ -684,6 +808,32 @@ function inspectSubtree(
     if (typeof node === "object") {
       const rec = node as Record<string, unknown>;
       const typ = typeof rec["$type"] === "string" ? rec["$type"] : "";
+      // Capture structured numeric analytics fields when present in SDUI payloads.
+      for (const k of ["impressionsCount", "numImpressions", "impressionCount", "impressions"]) {
+        const v = rec[k];
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          hints.counts.impressions = Math.max(hints.counts.impressions, Math.round(v));
+          hints.isMine = true;
+        }
+      }
+      for (const k of ["reactionsCount", "numLikes", "reactionCount", "totalSocialActivityCounts"]) {
+        const v = rec[k];
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          hints.counts.reactions = Math.max(hints.counts.reactions, Math.round(v));
+        }
+      }
+      for (const k of ["commentsCount", "numComments", "commentCount"]) {
+        const v = rec[k];
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          hints.counts.comments = Math.max(hints.counts.comments, Math.round(v));
+        }
+      }
+      for (const k of ["repostsCount", "numShares", "repostCount", "shareCount"]) {
+        const v = rec[k];
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          hints.counts.reposts = Math.max(hints.counts.reposts, Math.round(v));
+        }
+      }
       if (typ === "proto.sdui.actions.core.LegacyFeedUrlTrackingData") {
         if (rec["isSponsored"] === true) hints.isSponsored = true;
         if (typeof rec["updateUrn"] === "string") {
@@ -711,11 +861,13 @@ function inspectSubtree(
             }
           }
         }
-        if (typeof pl["postSlugOrUrn"] === "string") {
-          const u = extractPostURN(pl["postSlugOrUrn"]);
-          if (u && !seenPosts.has(u)) {
-            seenPosts.add(u);
-            hints.postURNs.push(u);
+        for (const pk of ["postSlugOrUrn", "activityUrn", "updateUrn", "entityUrn", "postUrn", "objectUrn", "urn"]) {
+          if (typeof pl[pk] === "string") {
+            const u = extractPostURN(pl[pk] as string);
+            if (u && !seenPosts.has(u)) {
+              seenPosts.add(u);
+              hints.postURNs.push(u);
+            }
           }
         }
       }
@@ -723,6 +875,11 @@ function inspectSubtree(
       if (ck) {
         if (ck.startsWith("expanded") && ck.includes("FeedType_")) {
           collectVisibleTexts(rec, chunks, hints.commentaryTexts, seenRefs, 0, 20);
+        }
+        const rawCkUrn = extractPostURN(ck);
+        if (rawCkUrn && !seenPosts.has(rawCkUrn)) {
+          seenPosts.add(rawCkUrn);
+          hints.postURNs.push(rawCkUrn);
         }
         const b64Urn = tryDecodeBase64PostURN(ck);
         if (b64Urn && !seenPosts.has(b64Urn)) {
@@ -737,6 +894,11 @@ function inspectSubtree(
             seenOrgs.add(eu);
             hints.orgLinks.push({ slug: "", url: "", urn: eu });
           }
+        }
+        const euPost = extractPostURN(eu);
+        if (euPost && !seenPosts.has(euPost)) {
+          seenPosts.add(euPost);
+          hints.postURNs.push(euPost);
         }
       }
       for (const k of Object.keys(rec)) {
@@ -816,6 +978,41 @@ export function extractFlagshipBatch(
 
   const lowerUrl = `${apiUrl} ${pageUrl}`.toLowerCase();
   const isNotificationsSurface = lowerUrl.includes("/notifications");
+  const isCreatorPostsSurface =
+    lowerUrl.includes("/creator/grow/manage-content/posts") ||
+    lowerUrl.includes("/analytics/creator/");
+  const nowIso = new Date().toISOString();
+
+  const mergePost = (candidate: StructuredPost) => {
+    const key = candidate.post_urn;
+    if (!key) return;
+    const prev = postByUrn.get(key);
+    if (!prev) {
+      postByUrn.set(key, candidate);
+      return;
+    }
+    postByUrn.set(key, {
+      ...prev,
+      url: prev.url || candidate.url,
+      author_profile_urn: prev.author_profile_urn || candidate.author_profile_urn,
+      author_public_id: prev.author_public_id || candidate.author_public_id,
+      author_profile_url: prev.author_profile_url || candidate.author_profile_url,
+      author_org_urn: prev.author_org_urn || candidate.author_org_urn,
+      author_name: prev.author_name || candidate.author_name,
+      author_headline: prev.author_headline || candidate.author_headline,
+      text: (candidate.text || "").length > (prev.text || "").length ? candidate.text : prev.text,
+      published_at: prev.published_at || candidate.published_at,
+      published_precision: prev.published_precision || candidate.published_precision,
+      reactions_count: Math.max(prev.reactions_count || 0, candidate.reactions_count || 0) || undefined,
+      comments_count: Math.max(prev.comments_count || 0, candidate.comments_count || 0) || undefined,
+      reposts_count: Math.max(prev.reposts_count || 0, candidate.reposts_count || 0) || undefined,
+      impressions_count: Math.max(prev.impressions_count || 0, candidate.impressions_count || 0) || undefined,
+      is_sponsored: prev.is_sponsored || candidate.is_sponsored,
+      is_mine: prev.is_mine || candidate.is_mine,
+      analytics_updated_at: prev.analytics_updated_at || candidate.analytics_updated_at,
+      source: candidate.source === "creator_analytics" ? "creator_analytics" : prev.source || candidate.source,
+    });
+  };
 
   const visitedObjects = new Set<unknown>();
 
@@ -949,23 +1146,26 @@ export function extractFlagshipBatch(
       return; // Subtree already inspected.
     }
 
-    // 4. Feed post containers:
-    //    - feed list items (`item` + `semanticId`) or containers with base64 activity componentKey
+    // 4. Feed & Creator post containers:
+    //    - feed list items (`item` + `semanticId`) or containers with base64/raw activity componentKey
+    //    - creator manage-content post rows (single post URN inside an SDUI card/row on /creator/ or /analytics/creator/)
     const b64PostUrn = ck ? tryDecodeBase64PostURN(ck) : "";
+    const rawCkPostUrn = ck ? extractPostURN(ck) : "";
     const isFeedItemShell =
       Boolean(b64PostUrn) ||
+      Boolean(rawCkPostUrn) ||
       (typeof rec["semanticId"] === "string" && rec["item"] !== undefined);
 
     if (isFeedItemShell) {
       const hints = inspectSubtree(rec, chunks, 16);
-      const postUrn = b64PostUrn || hints.postURNs[0] || "";
+      const postUrn = b64PostUrn || rawCkPostUrn || hints.postURNs[0] || "";
       if (postUrn) {
         const commentary = hints.commentaryTexts.join("\n").trim();
         // Pick the longest meaningful text if expanded commentary container wasn't matched.
         const fallbackBody =
           commentary ||
           hints.allTexts
-            .filter((t) => t.length >= 25 && !/^connected on /i.test(t))
+            .filter((t) => t.length >= 20 && !/^connected on /i.test(t) && !parseCountLabel(t))
             .sort((a, b) => b.length - a.length)[0] ||
           "";
 
@@ -973,15 +1173,15 @@ export function extractFlagshipBatch(
         const authorOrg = !authorProf ? hints.orgLinks[0] : undefined;
         // First short non-body text is usually author name; second is author headline.
         const headerTexts = hints.allTexts.filter(
-          (t) => t !== fallbackBody && !fallbackBody.includes(t) && t.length <= 140,
+          (t) => t !== fallbackBody && !fallbackBody.includes(t) && t.length <= 140 && !parseCountLabel(t),
         );
-        const authorName = headerTexts[0] || "";
-        const authorHeadline = headerTexts.length > 1 && headerTexts[1].length <= 160 ? headerTexts[1] : "";
+        const authorName = !isCreatorPostsSurface ? headerTexts[0] || "" : "";
+        const authorHeadline = !isCreatorPostsSurface && headerTexts.length > 1 && headerTexts[1].length <= 160 ? headerTexts[1] : "";
+        const isMine = isCreatorPostsSurface || hints.isMine || hints.counts.impressions > 0;
 
-        if (fallbackBody || authorName) {
-          const prev = postByUrn.get(postUrn);
+        if (fallbackBody || authorName || isCreatorPostsSurface) {
           const publishedAt = decodeSnowflakeTime(postUrn);
-          const candidate: StructuredPost = {
+          mergePost({
             post_urn: postUrn,
             url: `https://www.linkedin.com/feed/update/${postUrn}/`,
             author_profile_urn: authorProf?.urn || undefined,
@@ -996,12 +1196,12 @@ export function extractFlagshipBatch(
             reactions_count: hints.counts.reactions || undefined,
             comments_count: hints.counts.comments || undefined,
             reposts_count: hints.counts.reposts || undefined,
+            impressions_count: hints.counts.impressions || undefined,
             is_sponsored: hints.isSponsored,
-            source: "extension",
-          };
-          if (!prev || (candidate.text || "").length > (prev.text || "").length) {
-            postByUrn.set(postUrn, candidate);
-          }
+            is_mine: isMine || undefined,
+            analytics_updated_at: isMine ? nowIso : undefined,
+            source: isCreatorPostsSurface ? "creator_analytics" : "extension",
+          });
           if (authorProf?.slug && authorName) {
             mergeProfile({
               member_urn: authorProf.urn || undefined,
@@ -1014,20 +1214,73 @@ export function extractFlagshipBatch(
           }
         }
       }
+    } else if (isCreatorPostsSurface && ck && depth <= 12) {
+      // On /creator/grow/manage-content/posts/, each post row/card is a keyed SDUI component
+      // whose subtree contains exactly 1 post URN plus text and impressions/engagement metrics.
+      const hints = inspectSubtree(rec, chunks, 10);
+      if (hints.postURNs.length === 1) {
+        const postUrn = hints.postURNs[0];
+        const publishedAt = decodeSnowflakeTime(postUrn);
+        const body =
+          hints.allTexts
+            .filter(
+              (t) =>
+                t.length >= 12 &&
+                !parseCountLabel(t) &&
+                !/^(?:feed post|posted\s+[a-zà]+\s+\d{1,2}|view analytics|visualizza analisi|boost|promote|published|impressions|reactions|comments|reposts|•\s*you|·\s*you)$/i.test(
+                  t.trim(),
+                ),
+            )
+            .sort((a, b) => b.length - a.length)[0] || "";
+        // Also extract bare numeric cells when creator table has unlabeled columns
+        const bareNums = hints.allTexts
+          .map((t) => {
+            const m = /^([\d,.]+)\s*(k|m)?$/i.exec(t.trim());
+            if (!m) return null;
+            let n = Number.parseFloat(m[1].replace(/,/g, ""));
+            if (!Number.isFinite(n)) return null;
+            if ((m[2] || "").toLowerCase() === "k") n *= 1000;
+            if ((m[2] || "").toLowerCase() === "m") n *= 1_000_000;
+            return Math.round(n);
+          })
+          .filter((n): n is number => n !== null);
+        const impressions = hints.counts.impressions || (bareNums.length >= 1 ? bareNums[0] : 0);
+        const reactions = hints.counts.reactions || (hints.counts.impressions === 0 && bareNums.length >= 2 ? bareNums[1] : 0);
+        const comments = hints.counts.comments || (hints.counts.impressions === 0 && bareNums.length >= 3 ? bareNums[2] : 0);
+        const reposts = hints.counts.reposts || (hints.counts.impressions === 0 && bareNums.length >= 4 ? bareNums[3] : 0);
+        if (body || impressions > 0 || reactions > 0 || comments > 0) {
+          mergePost({
+            post_urn: postUrn,
+            url: `https://www.linkedin.com/feed/update/${postUrn}/`,
+            text: body ? body.slice(0, 4000) : undefined,
+            published_at: publishedAt || undefined,
+            published_precision: publishedAt ? "exact" : undefined,
+            impressions_count: impressions || undefined,
+            reactions_count: reactions || undefined,
+            comments_count: comments || undefined,
+            reposts_count: reposts || undefined,
+            is_mine: true,
+            analytics_updated_at: nowIso,
+            source: "creator_analytics",
+          });
+        }
+      }
     }
 
     // 5. Standalone LegacyFeedUrlTrackingData (ensures posts even when outer shell differs)
     if (typ === "proto.sdui.actions.core.LegacyFeedUrlTrackingData" && typeof rec["updateUrn"] === "string") {
       const postUrn = extractPostURN(rec["updateUrn"]);
-      if (postUrn && !postByUrn.has(postUrn)) {
+      if (postUrn) {
         const publishedAt = decodeSnowflakeTime(postUrn);
-        postByUrn.set(postUrn, {
+        mergePost({
           post_urn: postUrn,
           url: `https://www.linkedin.com/feed/update/${postUrn}/`,
           published_at: publishedAt || undefined,
           published_precision: publishedAt ? "exact" : undefined,
           is_sponsored: rec["isSponsored"] === true,
-          source: "extension",
+          is_mine: isCreatorPostsSurface || undefined,
+          analytics_updated_at: isCreatorPostsSurface ? nowIso : undefined,
+          source: isCreatorPostsSurface ? "creator_analytics" : "extension",
         });
       }
     }
@@ -1083,14 +1336,24 @@ export function extractFlagshipBatch(
     }
   }
 
-  // Drop bare post shells or authorless non-post fragments (e.g. profile publications).
+  // Drop bare post shells or authorless non-post fragments (e.g. profile publications),
+  // EXCEPT on Creator Analytics / Manage Content pages where every post belongs to the
+  // signed-in owner (no author link is rendered on creator table rows).
   const allPosts = Array.from(postByUrn.values());
-  const richPosts = allPosts.filter(
-    (p) =>
+  const richPosts = allPosts.filter((p) => {
+    const validUrn =
+      p.post_urn.startsWith("urn:li:activity:") ||
+      p.post_urn.startsWith("urn:li:ugcPost:") ||
+      (Boolean(p.is_mine) && p.post_urn.startsWith("urn:li:share:"));
+    if (!validUrn) return false;
+    if (p.is_mine) {
+      return Boolean((p.text && p.text.length >= 8) || (p.impressions_count && p.impressions_count > 0) || (p.reactions_count && p.reactions_count > 0) || (p.comments_count && p.comments_count > 0));
+    }
+    return (
       Boolean(p.text && p.text.length >= 20) &&
-      Boolean(p.author_name || p.author_public_id || p.author_org_urn) &&
-      (p.post_urn.startsWith("urn:li:activity:") || p.post_urn.startsWith("urn:li:ugcPost:")),
-  );
+      Boolean(p.author_name || p.author_public_id || p.author_org_urn)
+    );
+  });
   out.posts = richPosts;
 
   // Keep only profiles that carry at least a real name or headline (bare slug/URN

@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractCompanySearchResultsFromDOM,
   extractConnectionsFromDOM,
+  extractCreatorPostsFromDOM,
   extractFeedPostsFromDOM,
   extractNotificationsFromDOM,
+  extractOrganizationFromDOM,
+  extractPostCommentsFromDOM,
+  extractProfileDetailsExperienceFromDOM,
   extractProfileFromDOM,
+  extractStructuredBatchFromDOM,
   parseConnectedOnText,
   parseConnectionDegree,
   parseFollowerCount,
@@ -64,6 +70,24 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Array<Fak
           }
           if (s === '[aria-label*="unread" i]') {
             return (n.attrs["aria-label"] || "").toLowerCase().includes("unread");
+          }
+          if (s === '[data-id^="urn:li:comment:"]') {
+            return (n.attrs["data-id"] || "").startsWith("urn:li:comment:");
+          }
+          if (s === "article.comments-comment-entity") {
+            return n.tag === "article" && (n.attrs.class || "").includes("comments-comment-entity");
+          }
+          if (s === '[data-urn*="urn:li:share:"]' || s === '[data-urn*="urn:li:ugcPost:"]') {
+            return (n.attrs["data-urn"] || "").includes("urn:li:share:") || (n.attrs["data-urn"] || "").includes("urn:li:ugcPost:");
+          }
+          if (s === 'a[href*="/analytics/post-summary/"]' || s === 'a[href*="/analytics/"]') {
+            return n.tag === "a" && (n.attrs.href || "").includes("/analytics/");
+          }
+          if (s === "[componentkey]") {
+            return Boolean(n.attrs.componentkey);
+          }
+          if (s === 'a[href*="/posts/"]') {
+            return n.tag === "a" && (n.attrs.href || "").includes("/posts/");
           }
           return n.tag === s.toLowerCase();
         });
@@ -294,5 +318,676 @@ describe("Passive LinkedIn DOM extractor", () => {
     expect(res.posts[0].reactions_count).toBe(42);
     expect(res.posts[0].comments_count).toBe(12);
     expect(res.posts[0].reposts_count).toBe(5);
+  });
+
+  it("marks own posts on /recent-activity/ with is_mine and impressions_count", () => {
+    const postUrn = "urn:li:activity:7539162836884172800";
+    const main = el("main", {}, [
+      el("article", { "data-urn": postUrn }, [
+        el("a", { href: "https://www.linkedin.com/in/alberto-miorin/" }, ["Alberto Miorin"]),
+        el("span", {}, ["Founder at PocketContext"]),
+        el("span", {}, ["1d"]),
+        el("p", {}, ["Shipping PocketContext Pulse with local-first LinkedIn analytics."]),
+        el("span", {}, ["54 reactions · 9 comments · 4 reposts"]),
+        el("a", { href: `https://www.linkedin.com/analytics/post-summary/${postUrn}/` }, ["2,450 impressions · View analytics"]),
+      ]),
+    ]);
+    const doc = {
+      title: "Activity | Alberto Miorin | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : null),
+    } as unknown as Document;
+
+    const res = extractFeedPostsFromDOM(doc, "https://www.linkedin.com/in/alberto-miorin/recent-activity/all/");
+    expect(res.posts).toHaveLength(1);
+    expect(res.posts[0].is_mine).toBe(true);
+    expect(res.posts[0].impressions_count).toBe(2450);
+  });
+
+  it("extracts organization name, tagline, industry, and website from /company/<slug>/ DOM", () => {
+    const main = el("main", {}, [
+      el("section", {}, [
+        el("h1", {}, ["PocketContext Labs"]),
+        el("p", {}, ["Personal infrastructure for AI memory"]),
+        el("div", {}, ["Software Development · Zurich, Switzerland · 12K followers"]),
+        el("a", { href: "https://pocketcontext.com" }, ["Visit website"]),
+      ]),
+    ]);
+    const doc = {
+      title: "PocketContext Labs | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : null),
+    } as unknown as Document;
+
+    const org = extractOrganizationFromDOM(doc, "https://www.linkedin.com/company/pocketcontext-labs/");
+    expect(org).not.toBeNull();
+    expect(org!.slug).toBe("pocketcontext-labs");
+    expect(org!.name).toBe("PocketContext Labs");
+    expect(org!.tagline).toBe("Personal infrastructure for AI memory");
+    expect(org!.industry).toBe("Software Development");
+    expect(org!.website).toBe("https://pocketcontext.com");
+    expect(org!.org_url).toBe("https://www.linkedin.com/company/pocketcontext-labs/");
+  });
+
+  it("extracts sponsored post and all commenters from a /posts/...-share-<id>-... page DOM", () => {
+    const postUrl =
+      "https://www.linkedin.com/posts/self-host-n8n-for-full-data-sovereignty-share-7490336391864938496-Vq7s/?utm_source=share";
+    const main = el("main", {}, [
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/company/n8n/" }, ["n8n"]),
+        el("span", {}, ["Promoted"]),
+        el("p", {}, ["Self-host n8n for full data sovereignty and complete control over your workflows."]),
+        el("span", {}, ["184 reactions · 24 comments"]),
+        el("article", { class: "comments-comment-entity", "data-id": "urn:li:comment:(activity:7490336391864938496,7490400000000000001)" }, [
+          el("a", { href: "https://www.linkedin.com/in/marco-rossi/" }, ["Marco Rossi"]),
+          el("span", {}, ["• 2nd"]),
+          el("span", {}, ["CTO at CloudScale"]),
+          el("span", {}, ["3h"]),
+          el("p", {}, ["We self-host n8n in production and it works great!"]),
+          el("span", {}, ["5 reactions"]),
+        ]),
+        el("article", { class: "comments-comment-entity", "data-id": "urn:li:comment:(activity:7490336391864938496,7490400000000000002)" }, [
+          el("a", { href: "https://www.linkedin.com/in/elena-verdi/" }, ["Elena Verdi"]),
+          el("span", {}, ["Founder at FlowRival"]),
+          el("span", {}, ["1h"]),
+          el("p", {}, ["Worth comparing with lightweight single-binary workflow tools."]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "n8n on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T16:00:00Z"));
+    expect(res.post).not.toBeNull();
+    expect(res.post!.post_urn).toBe("urn:li:share:7490336391864938496");
+    expect(res.post!.url).toBe("https://www.linkedin.com/posts/self-host-n8n-for-full-data-sovereignty-share-7490336391864938496-Vq7s/");
+    expect(res.post!.is_sponsored).toBe(true);
+    expect(res.post!.author_name).toBe("n8n");
+    expect(res.comments).toHaveLength(2);
+    expect(res.comments[0].author_public_id).toBe("marco-rossi");
+    expect(res.comments[0].author_headline).toBe("CTO at CloudScale");
+    expect(res.comments[0].text).toContain("self-host n8n in production");
+    expect(res.comments[1].author_public_id).toBe("elena-verdi");
+    expect(res.profiles).toHaveLength(2);
+    expect(res.profiles[0].current_company).toBe("CloudScale");
+    expect(res.profiles[0].detail_level).toBe("card");
+  });
+
+  it("extracts owner posts and impressions analytics from /creator/grow/manage-content/posts/ DOM", () => {
+    const main = el("main", {}, [
+      el("table", {}, [
+        el("tr", {}, [
+          el("td", {}, [
+            el("a", { href: "https://www.linkedin.com/analytics/post-summary/urn:li:activity:7490100000000000001/" }, [
+              "Why we built PocketContext on SQLite microVMs for personal sovereignty.",
+            ]),
+          ]),
+          el("td", {}, ["Dec 20, 2026"]),
+          el("td", {}, ["4,250 impressions"]),
+          el("td", {}, ["85 reactions · 14 comments · 9 reposts"]),
+        ]),
+        el("tr", {}, [
+          el("td", {}, [
+            el("a", { href: "https://www.linkedin.com/feed/update/urn:li:activity:7490200000000000002/" }, [
+              "Self-hosting personal AI memory with zero lock-in.",
+            ]),
+          ]),
+          el("td", {}, ["1.8K"]),
+          el("td", {}, ["42"]),
+          el("td", {}, ["7"]),
+          el("td", {}, ["3"]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Manage Content | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const posts = extractCreatorPostsFromDOM(
+      doc,
+      "https://www.linkedin.com/creator/grow/manage-content/posts/",
+      Date.parse("2026-12-27T17:00:00Z"),
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts[0].post_urn).toBe("urn:li:activity:7490100000000000001");
+    expect(posts[0].is_mine).toBe(true);
+    expect(posts[0].impressions_count).toBe(4250);
+    expect(posts[0].reactions_count).toBe(85);
+    expect(posts[0].comments_count).toBe(14);
+    expect(posts[0].reposts_count).toBe(9);
+    expect(posts[0].published_at).toBeTruthy();
+
+    expect(posts[1].post_urn).toBe("urn:li:activity:7490200000000000002");
+    expect(posts[1].impressions_count).toBe(1800);
+    expect(posts[1].reactions_count).toBe(42);
+    expect(posts[1].comments_count).toBe(7);
+    expect(posts[1].reposts_count).toBe(3);
+  });
+
+  it("expands creator post cards to capture sibling footer impressions and strips 'Feed post' chrome", () => {
+    const postUrn = "urn:li:activity:7490100000000000099";
+    const main = el("main", {}, [
+      el("div", {}, [
+        el("div", {}, [
+          el("span", {}, ["Posted December 26"]),
+          el("div", { componentkey: `card_${postUrn}` }, [
+            el("p", {}, ["Feed post"]),
+            el("p", {}, ['Yesterday we deleted the word "Developer" from our entire codebase.']),
+          ]),
+          el("div", {}, [
+            el("span", {}, ["3,576 impressions"]),
+            el("span", {}, ["View analytics"]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Manage content | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : null),
+    } as unknown as Document;
+
+    const posts = extractCreatorPostsFromDOM(
+      doc,
+      "https://www.linkedin.com/creator/grow/manage-content/posts/",
+      Date.parse("2026-12-27T17:00:00Z"),
+    );
+    expect(posts).toHaveLength(1);
+    expect(posts[0].post_urn).toBe(postUrn);
+    expect(posts[0].impressions_count).toBe(3576);
+    expect(posts[0].text).not.toContain("Feed post");
+    expect(posts[0].text).not.toContain("Posted December 26");
+    expect(posts[0].text).toContain('Yesterday we deleted the word "Developer"');
+  });
+
+  it("ignores left profile sidebar on company /posts/ pages and extracts Flagship Web div comments", () => {
+    const postUrl = "https://www.linkedin.com/posts/self-host-n8n-for-full-data-sovereignty-share-7490336391864938496-Vq7s/";
+    const sidebar = el("div", {}, [
+      el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Premium"]),
+      el("p", {}, ["Alberto Miorin"]),
+      el("p", {}, ["Founder at PocketContext"]),
+      el("span", {}, ["Profile viewers"]),
+      el("span", {}, ["650"]),
+      el("span", {}, ["Post impressions"]),
+      el("span", {}, ["9,001"]),
+      el("span", {}, ["Your Premium features"]),
+    ]);
+    const centerColumn = el("div", {}, [
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/company/n8n/" }, ["n8n"]),
+        el("span", {}, ["4mo • Edited •"]),
+        el("p", {}, ["Self-host n8n for full data sovereignty. SOC 2 and GDPR compliant, with RBAC and air-gapped deployment for total control."]),
+        el("span", {}, ["13 comments · 9 reposts"]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Comment"]),
+        el("button", {}, ["Repost"]),
+        el("button", {}, ["Send"]),
+      ]),
+      el("div", {}, [
+        el("button", {}, ["Most recent"]),
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/in/philip-boutros/" }, ["Philip Boutros"]),
+          el("span", {}, ["16h"]),
+          el("span", {}, ["Supplier Quality & Engineering Management Leader"]),
+          el("p", {}, ["https://www.youtube.com/@Philipco2026"]),
+        ]),
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/in/paul-turner/" }, ["Paul Turner"]),
+          el("span", {}, ["(edited) 4d"]),
+          el("span", {}, ["Solutions Architect"]),
+          el("p", {}, ["Great breakdown on air-gapped self-hosting!"]),
+        ]),
+      ]),
+    ]);
+    const main = el("main", {}, [sidebar, centerColumn]);
+    const doc = {
+      title: "n8n on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T18:00:00Z"));
+    expect(res.post).not.toBeNull();
+    expect(res.post!.author_name).toBe("n8n");
+    expect(res.post!.author_public_id).toBeUndefined();
+    expect(res.post!.is_mine).toBeUndefined();
+    expect(res.post!.impressions_count).toBeUndefined();
+    expect(res.post!.text).toContain("Self-host n8n for full data sovereignty");
+    expect(res.post!.text).not.toContain("Profile viewers");
+    expect(res.post!.text).not.toContain("Alberto Miorin");
+    expect(res.comments).toHaveLength(2);
+    expect(res.comments[0].author_public_id).toBe("philip-boutros");
+    expect(res.comments[0].text).toContain("https://www.youtube.com/@Philipco2026");
+    expect(res.comments[1].author_public_id).toBe("paul-turner");
+    expect(res.comments[1].text).toContain("air-gapped self-hosting");
+  });
+
+  it("extracts comments on deep Flagship Web SDUI posts (>300 divs) with multi-line >80-char commenter links", () => {
+    const postUrl = "https://www.linkedin.com/posts/self-host-n8n-for-full-data-sovereignty-share-7490336391864938496-Vq7s/";
+    // Create 300 nested/sibling noise divs inside the post card before the comments bar
+    const noiseDivs = Array.from({ length: 300 }, (_, i) => el("div", {}, [el("span", {}, i === 0 ? ["n8n"] : [])]));
+    const postCard = el("div", { componentkey: "feed-urn:li:share:7490336391864938496" }, [
+      el("a", { href: "https://www.linkedin.com/company/n8n/" }, ["n8n"]),
+      el("p", {}, ["Self-host n8n for full data sovereignty. SOC 2 and GDPR compliant."]),
+      ...noiseDivs,
+      el("button", {}, ["Like"]),
+      el("button", {}, ["Comment"]),
+      el("button", {}, ["Repost"]),
+    ]);
+    // Sibling comments section with multi-line >80-char <a> links (Name + degree + long headline)
+    const commentsSection = el("div", {}, [
+      el("button", {}, ["Most relevant"]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/elena-rossi/" }, [
+          "Elena Rossi\n• 2nd\nPrincipal Infrastructure Architect & Self-Hosted Cloud Engineering Lead at Enterprise Corp",
+        ]),
+        el("span", {}, ["2w (edited)"]),
+        el("p", {}, ["We run n8n air-gapped on Kubernetes and the RBAC controls saved us weeks."]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Reply"]),
+      ]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/company/n8n/" }, ["n8n\nAuthor"]),
+        el("span", {}, ["1w"]),
+        el("p", {}, ["Glad to hear RBAC worked smoothly on your air-gapped setup!"]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Reply"]),
+      ]),
+    ]);
+    const main = el("main", {}, [postCard, commentsSection]);
+    const doc = {
+      title: "n8n on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T21:00:00Z"));
+    expect(res.comments).toHaveLength(2);
+    expect(res.comments[0].author_name).toBe("Elena Rossi");
+    expect(res.comments[0].author_public_id).toBe("elena-rossi");
+    expect(res.comments[0].text).toContain("air-gapped on Kubernetes");
+    expect(res.comments[1].author_name).toBe("n8n");
+    expect(res.comments[1].text).toContain("RBAC worked smoothly");
+  });
+
+  it("extracts multiple replies by the same author and strips 'See reply' / '... more' UI chrome", () => {
+    const postUrl = "https://www.linkedin.com/posts/albertomiorin_if-you-spent-the-last-year-learning-n8n-share-7542203987320549376-sCkN/";
+    const postCard = el("div", {}, [
+      el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin"]),
+      el("p", {}, ["If you spent the last year learning n8n, here is what changes next."]),
+      el("button", {}, ["Repost"]),
+    ]);
+    const commentsSection = el("div", {}, [
+      el("button", {}, ["Most recent"]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/alice-dev/" }, ["Alice Dev"]),
+        el("span", {}, ["2h"]),
+        el("p", {}, ["Our AI bills dropped 80% after switching."]),
+        el("button", {}, ["...more"]),
+        el("button", {}, ["See reply"]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Reply"]),
+      ]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin\nAuthor"]),
+        el("span", {}, ["1h"]),
+        el("p", {}, ["Totally agree Alice, exact same experience on our side!"]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Reply"]),
+      ]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin\nAuthor"]),
+        el("span", {}, ["30m"]),
+        el("p", {}, ["Also worth noting the local SQLite memory angle."]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Reply"]),
+      ]),
+    ]);
+    const main = el("main", {}, [postCard, commentsSection]);
+    const doc = {
+      title: "Alberto Miorin on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T21:30:00Z"));
+    expect(res.comments).toHaveLength(3);
+    expect(res.comments[0].text).not.toContain("See reply");
+    expect(res.comments[0].text).not.toContain("more");
+    expect(res.comments[1].author_public_id).toBe("albertomiorin");
+    expect(res.comments[2].author_public_id).toBe("albertomiorin");
+    expect(res.comments[1].text).toContain("Totally agree Alice");
+    expect(res.comments[2].text).toContain("local SQLite memory");
+  });
+
+  it("captures replies starting with inline @Mention links and keeps author headline out of post text", () => {
+    const postUrl = "https://www.linkedin.com/posts/albertomiorin_if-you-spent-the-last-year-learning-n8n-share-7542203987320549376-sCkN/";
+    const mentionLink = el("a", { href: "https://www.linkedin.com/in/suren-kotian/" }, ["Suren Kotian"]);
+    const replyPara = el("p", {}, [
+      mentionLink,
+      " Thanks Suren, completely agree on the spend cap angle. On the infrastructure side we solved idle cost with sleep-to-zero.",
+    ]);
+    // Wire closest("p") on synthetic mention link to match real browser DOM behavior.
+    (mentionLink as unknown as { closest: (sel: string) => Element | null }).closest = (sel: string) =>
+      sel === "p" ? (replyPara as unknown as Element) : null;
+
+    const main = el("main", {}, [
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, [
+          "Alberto Miorin\n• You\nFounder at PocketContext | Stop wiring n8n — plain-English AI automations & MIT open-source business apps (€0 when idle) | Building solo with an AI crew | Ex-Director @ OneFootball & EM @ Zalando",
+        ]),
+        el("span", {}, ["2d"]),
+        el("p", {}, [
+          "Founder at PocketContext | Stop wiring n8n — plain-English AI automations & MIT open-source business apps (€0 when idle) | Building solo with an AI crew | Ex-Director @ OneFootball & EM @ Zalando",
+        ]),
+        el("p", {}, ["If you spent the last year learning n8n, Make, or Zapier, your skills didn't just become obsolete."]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Comment"]),
+        el("button", {}, ["Repost"]),
+        el("button", {}, ["Add a comment..."]),
+        // 4 reactor avatars between Add a comment... and Most recent
+        el("a", { href: "https://www.linkedin.com/in/reactor-one/" }, ["Reactor One"]),
+        el("button", {}, ["Most recent"]),
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/in/suren-kotian/" }, ["Suren Kotian"]),
+          el("span", {}, ["14h"]),
+          el("span", {}, ["AI Engineer | Shipping LLM systems in production | withprune.com"]),
+          el("p", {}, ['The "trusting it at 2 a.m." point is spot on, Alberto.']),
+          el("button", {}, ["Like"]),
+          el("button", {}, ["Reply"]),
+        ]),
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin\nAuthor"]),
+          el("span", {}, ["12h"]),
+          el("span", {}, ["Founder at PocketContext | Stop wiring n8n"]),
+          replyPara,
+          el("button", {}, ["Like"]),
+          el("button", {}, ["Reply"]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Alberto Miorin on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T21:40:00Z"));
+    expect(res.post).not.toBeNull();
+    expect(res.post!.author_public_id).toBe("albertomiorin");
+    expect(res.post!.author_name).toBe("Alberto Miorin");
+    expect(res.post!.author_headline).toContain("Founder at PocketContext");
+    expect(res.post!.text).toContain("If you spent the last year learning n8n");
+    expect(res.post!.text).not.toContain("Founder at PocketContext");
+    expect(res.post!.text).not.toContain("Most recent");
+    expect(res.post!.text).not.toContain("Suren Kotian");
+
+    expect(res.comments).toHaveLength(2);
+    expect(res.comments[0].author_public_id).toBe("suren-kotian");
+    expect(res.comments[1].author_public_id).toBe("albertomiorin");
+    expect(res.comments[1].text).toContain("completely agree on the spend cap angle");
+  });
+
+  it("preserves paragraph breaks, parses 'Name and N others' reactions, keeps Verified commenters and nested replies", () => {
+    const postUrl = "https://www.linkedin.com/posts/albertomiorin_builder-activity-7542300000000000001-abcd/";
+    const verifiedHeaderP = el("p", {}, [
+      el("a", { href: "https://www.linkedin.com/in/vakeesh-m/" }, ["Vakeesh M"]),
+      el("span", {}, ["Verified Profile • 1st"]),
+    ]);
+    const postBody = el("p", {}, [
+      'Yesterday we deleted the word "Developer" from our codebase.\n\nWe renamed the role to "Builder".\n\nIt was not a cosmetic rename.',
+    ]);
+    const main = el("main", {}, [
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin\nVerify in 2 minutes"]),
+        el("span", {}, ["1d"]),
+        postBody,
+        el("span", {}, ["Georg Hildebrand and 16 others"]),
+        el("span", {}, ["Georg Hildebrand and 16 others reacted"]),
+        el("span", {}, ["32 comments"]),
+        el("span", {}, ["3,621 impressions"]),
+        el("button", {}, ["Like"]),
+        el("button", {}, ["Comment"]),
+        el("button", {}, ["Repost"]),
+        el("button", {}, ["Most recent"]),
+        // Thread container with sibling header, sibling body, icon-only actions, and sibling nested reply
+        el("div", {}, [
+          el("div", {}, [verifiedHeaderP, el("span", {}, ["10h"]), el("span", {}, ["Founding member @Sandscale"])]),
+          el("div", {}, [
+            el("p", {}, ["Builder makes sense to me, Alberto. Whoever ships it, the agent still runs code."]),
+            el("button", { "aria-label": "Like Vakeesh M's comment" }, []),
+            el("button", { "aria-label": "Reply to Vakeesh M's comment" }, []),
+          ]),
+          el("div", {}, [
+            el("div", {}, [
+              el("a", { href: "https://www.linkedin.com/in/albertomiorin/" }, ["Alberto Miorin\nAuthor"]),
+              el("span", {}, ["9h"]),
+              el("p", {}, ["Mostly ops leads and founders right now!"]),
+              el("button", { "aria-label": "Like" }, []),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Alberto Miorin on LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractPostCommentsFromDOM(doc, postUrl, () => undefined, Date.parse("2026-12-27T22:00:00Z"));
+    expect(res.post).not.toBeNull();
+    expect(res.post!.reactions_count).toBe(17);
+    expect(res.post!.comments_count).toBe(32);
+    expect(res.post!.impressions_count).toBe(3621);
+    expect(res.post!.author_headline).toBeUndefined();
+    expect(res.post!.text).toContain('codebase.\n\nWe renamed the role to "Builder".');
+    expect(res.post!.text).not.toContain("Georg Hildebrand");
+    expect(res.comments).toHaveLength(2);
+    expect(res.comments[0].author_public_id).toBe("vakeesh-m");
+    expect(res.comments[0].text).toContain("Builder makes sense to me");
+    expect(res.comments[1].author_public_id).toBe("albertomiorin");
+    expect(res.comments[1].text).toContain("Mostly ops leads and founders");
+    expect(res.comments[1].parent_author_public_id).toBe("vakeesh-m");
+    expect(res.comments[1].parent_text_prefix).toContain("Builder makes sense to me");
+  });
+
+  it("extracts full Experience list and reconciles organizations from a profile page", () => {
+    const profileUrl = "https://www.linkedin.com/in/eugene-dmytriiev/";
+    const main = el("main", {}, [
+      el("section", {}, [
+        el("h1", {}, ["Eugene Dmytriiev"]),
+        el("p", {}, ["Product Engineer | I plan, design and build web products"]),
+        el("span", {}, ["Valencia, Valencian Community, Spain"]),
+        el("span", {}, ["10,684 followers"]),
+      ]),
+      el("section", {}, [
+        el("h2", {}, ["About"]),
+        el("p", {}, ["I bring a rare combination of full-stack technical depth.\n\nMy Technical Core:\nReact, Node.js, Python."]),
+      ]),
+      el("section", {}, [
+        el("h2", {}, ["Experience"]),
+        el("ul", {}, [
+          el("li", {}, [
+            el("a", { href: "https://www.linkedin.com/company/sirio-ai/" }, [
+              el("img", { src: "https://media.licdn.com/dms/image/v2/sirio/company-logo_100_100/0/1" }),
+            ]),
+            el("span", {}, ["AI Product Engineer / Sr Front-End developer"]),
+            el("span", {}, ["Sirio"]),
+            el("span", {}, ["May 2026 - Present · 8 mos"]),
+            el("span", {}, ["Remote"]),
+          ]),
+          el("li", {}, [
+            el("a", { href: "https://www.linkedin.com/company/everwonder/" }, [
+              el("img", { src: "https://media.licdn.com/dms/image/v2/everwonder/company-logo_100_100/0/1" }),
+            ]),
+            el("span", {}, ["Creative Technologist"]),
+            el("span", {}, ["EverWonder · Full-time"]),
+            el("span", {}, ["Nov 2022 - Jun 2025 · 2 yrs 8 mos"]),
+            el("span", {}, ["Valencia, Valencian Community, Spain · Remote"]),
+            el("p", {}, ["I work at the intersection of design and development."]),
+            el("span", {}, ["Express.js, React.js and +8 skills"]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Eugene Dmytriiev | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const batch = extractStructuredBatchFromDOM(doc, profileUrl, () => undefined);
+    expect(batch.profiles).toHaveLength(1);
+    const prof = batch.profiles[0];
+    expect(prof.about).toContain("full-stack technical depth.\n\nMy Technical Core:");
+    expect(prof.current_company).toBe("Sirio");
+    expect(prof.experiences).toHaveLength(2);
+    expect(prof.experiences![0].company_slug).toBe("sirio-ai");
+    expect(prof.experiences![0].is_current).toBe(true);
+    expect(prof.experiences![1].company_name).toBe("EverWonder");
+    expect(prof.experiences![1].employment_type).toBe("Full-time");
+    expect(prof.experiences![1].is_current).toBe(false);
+    expect(prof.experiences![1].skills).toEqual(["Express.js", "React.js"]);
+    expect(batch.organizations).toHaveLength(2);
+    expect(batch.organizations[0].slug).toBe("sirio-ai");
+    expect(batch.organizations[1].logo_url).toContain("company-logo");
+  });
+
+  it("extracts company logo from /company/<slug>/ page while skipping cover banners", () => {
+    const main = el("main", {}, [
+      el("section", {}, [
+        el("img", { src: "https://media.licdn.com/dms/image/v2/D4D1BAQ/company-background_10000/0/cover" }),
+        el("img", { src: "https://media.licdn.com/dms/image/v2/D4D0BAQ/company-logo_200_200/0/logo" }),
+        el("h1", {}, ["PocketContext"]),
+        el("p", {}, ["Governed workspaces for AI builders"]),
+        el("span", {}, ["Software Development · Berlin · 1K followers"]),
+        el("a", { href: "https://pocketcontext.com" }, ["Visit website"]),
+      ]),
+    ]);
+    const doc = {
+      title: "PocketContext | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const org = extractOrganizationFromDOM(doc, "https://www.linkedin.com/company/pocketcontext/");
+    expect(org).not.toBeNull();
+    expect(org!.slug).toBe("pocketcontext");
+    expect(org!.name).toBe("PocketContext");
+    expect(org!.logo_url).toBe("https://media.licdn.com/dms/image/v2/D4D0BAQ/company-logo_200_200/0/logo");
+    expect(org!.industry).toBe("Software Development");
+    expect(org!.website).toBe("https://pocketcontext.com");
+  });
+
+  it("extracts company search results and passively sweeps visible company logos", () => {
+    const searchMain = el("main", {}, [
+      el("ul", {}, [
+        el("li", {}, [
+          el("a", { href: "https://www.linkedin.com/company/about-you/" }, [
+            el("img", { src: "https://media.licdn.com/dms/image/v2/D4D0BAQ/company-logo_100_100/0/ay", alt: "ABOUT YOU logo" }),
+            el("span", {}, ["ABOUT YOU"]),
+          ]),
+          el("span", {}, ["Retail · Hamburg"]),
+          el("p", {}, ["Fashion & tech platform across Europe"]),
+        ]),
+      ]),
+    ]);
+    const searchDoc = {
+      title: "Search | LinkedIn",
+      body: searchMain,
+      querySelector: (s: string) => (s === "main" ? searchMain : searchMain.querySelector(s)),
+    } as unknown as Document;
+
+    const searchOrgs = extractCompanySearchResultsFromDOM(
+      searchDoc,
+      "https://www.linkedin.com/search/results/companies/?keywords=about%20you",
+    );
+    expect(searchOrgs).toHaveLength(1);
+    expect(searchOrgs[0].slug).toBe("about-you");
+    expect(searchOrgs[0].name).toBe("ABOUT YOU");
+    expect(searchOrgs[0].logo_url).toContain("company-logo_100_100");
+    expect(searchOrgs[0].industry).toBe("Retail");
+
+    // Passive sweep on an arbitrary LinkedIn feed page also captures company logos.
+    const batch = extractStructuredBatchFromDOM(searchDoc, "https://www.linkedin.com/feed/", () => undefined);
+    expect(batch.organizations.some((o) => o.slug === "about-you" && o.logo_url?.includes("company-logo_100_100"))).toBe(
+      true,
+    );
+  });
+
+  it("extracts full career history from /in/<slug>/details/experience/ including grouped multi-role companies", () => {
+    const detailsUrl = "https://www.linkedin.com/in/rodrigue-sch%C3%A4fer-98a92584/details/experience/";
+    const main = el("main", {}, [
+      el("h1", {}, ["Experience"]),
+      el("ul", {}, [
+        // Standalone current role
+        el("li", {}, [
+          el("a", { href: "https://www.linkedin.com/company/cortea/" }, [
+            el("img", { src: "https://media.licdn.com/dms/image/v2/cortea/company-logo_100_100/0/1" }),
+          ]),
+          el("span", {}, ["SVPE / Fractional CTO"]),
+          el("span", {}, ["Cortea · Full-time"]),
+          el("span", {}, ["Jan 2024 - Present · 3 yrs"]),
+          el("span", {}, ["Berlin, Germany · Hybrid"]),
+        ]),
+        // Multi-role grouped company (logo-only <a> + sibling company name <a> + nested <li> roles)
+        el("li", {}, [
+          el("a", { href: "https://www.linkedin.com/company/about-you/" }, [
+            el("img", { src: "https://media.licdn.com/dms/image/v2/ay/company-logo_100_100/0/2" }),
+          ]),
+          el("a", { href: "https://www.linkedin.com/company/about-you/" }, [
+            el("span", {}, ["ABOUT YOU"]),
+            el("span", {}, ["Full-time · 4 yrs 3 mos"]),
+          ]),
+          el("ul", {}, [
+            el("li", {}, [
+              el("span", {}, ["SVP Engineering"]),
+              el("span", {}, ["Jan 2022 - Dec 2023 · 2 yrs"]),
+              el("p", {}, ["Led platform and commerce engineering."]),
+            ]),
+            el("li", {}, [
+              el("span", {}, ["VP Engineering"]),
+              el("span", {}, ["Oct 2019 - Dec 2021 · 2 yrs 3 mos"]),
+              el("p", {}, ["Scaled mobile and web teams."]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Experience | Rodrigue Schäfer | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    // Must NOT misparse /details/experience/ as a profile card with full_name="Experience".
+    expect(extractProfileFromDOM(doc, detailsUrl, () => undefined)).toBeNull();
+
+    const detailsProf = extractProfileDetailsExperienceFromDOM(doc, detailsUrl, () => undefined);
+    expect(detailsProf).not.toBeNull();
+    expect(detailsProf!.public_id).toBe("rodrigue-schäfer-98a92584");
+    expect(detailsProf!.profile_url).toBe("https://www.linkedin.com/in/rodrigue-sch%C3%A4fer-98a92584/");
+    expect(detailsProf!.experiences_synced).toBe(true);
+    expect(detailsProf!.detail_level).toBe("ref");
+    expect(detailsProf!.experiences).toHaveLength(3);
+    expect(detailsProf!.experiences![0].company_name).toBe("Cortea");
+    expect(detailsProf!.experiences![0].company_slug).toBe("cortea");
+    expect(detailsProf!.experiences![1].title).toBe("SVP Engineering");
+    expect(detailsProf!.experiences![1].company_name).toBe("ABOUT YOU");
+    expect(detailsProf!.experiences![1].company_slug).toBe("about-you");
+    expect(detailsProf!.experiences![1].company_logo_url).toContain("company-logo_100_100");
+    expect(detailsProf!.experiences![2].title).toBe("VP Engineering");
+    expect(detailsProf!.experiences![2].company_name).toBe("ABOUT YOU");
+
+    const batch = extractStructuredBatchFromDOM(doc, detailsUrl, () => undefined);
+    expect(batch.profiles).toHaveLength(1);
+    expect(batch.organizations).toHaveLength(2);
+    expect(batch.organizations.map((o) => o.slug).sort()).toEqual(["about-you", "cortea"]);
   });
 });

@@ -2,6 +2,7 @@ package pulseruntime
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/url"
 	"regexp"
@@ -114,10 +115,85 @@ func MergeParticipantNames(existing, incoming string) string {
 }
 
 var (
-	inSlugPattern  = regexp.MustCompile(`(?i)^/in/([^/?#]+)`)
-	orgSlugPattern = regexp.MustCompile(`(?i)^/(?:company|school)/([^/?#]+)`)
-	snowflakeIDRe  = regexp.MustCompile(`(\d{15,20})`)
+	inSlugPattern            = regexp.MustCompile(`(?i)^/in/([^/?#]+)`)
+	orgSlugPattern           = regexp.MustCompile(`(?i)^/(?:company|school)/([^/?#]+)`)
+	postSlugURNPattern       = regexp.MustCompile(`(?i)(?:^|[-/])(activity|share|ugcpost)[-: ](\d{15,20})\b`)
+	feedUpdateURNRe          = regexp.MustCompile(`(?i)^/feed/update/(urn:li:(?:activity|share|ugcPost):\d{15,20})`)
+	opaqueMemberIDRe         = regexp.MustCompile(`^AC[ow][A-Za-z0-9_-]{18,}$`)
+	corruptedLowerOpaqueIDRe = regexp.MustCompile(`^ac[ow]a[a-z0-9_-]{17,}$`)
+	snowflakeIDRe            = regexp.MustCompile(`(\d{15,20})`)
 )
+
+// IsOpaqueMemberID reports whether s is a case-sensitive LinkedIn opaque
+// member ID (e.g. ACoAAABBB111...) that MUST NOT be lowercased in URLs.
+func IsOpaqueMemberID(s string) bool {
+	return opaqueMemberIDRe.MatchString(strings.TrimSpace(s))
+}
+
+// IsCorruptedLowerOpaqueID reports whether s looks like an opaque LinkedIn
+// member ID that was previously lowercased (which causes LinkedIn 404s).
+func IsCorruptedLowerOpaqueID(s string) bool {
+	return corruptedLowerOpaqueIDRe.MatchString(strings.TrimSpace(s))
+}
+
+// ExtractMemberIDFromURN extracts the raw case-sensitive member ID from
+// urn:li:fsd_profile:ACoAA... or urn:li:fs_miniProfile:ACoAA....
+func ExtractMemberIDFromURN(urn string) string {
+	s := strings.TrimSpace(urn)
+	for _, prefix := range []string{"urn:li:fsd_profile:", "urn:li:fs_miniProfile:"} {
+		if strings.HasPrefix(s, prefix) {
+			id := strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			if IsOpaqueMemberID(id) {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// ShouldUpgradeProfileSlug reports whether incomingSlug is strictly better than
+// existingSlug (e.g. replaces empty, fixes a corrupted lowercased acoaa... ID,
+// or upgrades an opaque ACoAA... ID to a human-readable vanity slug).
+func ShouldUpgradeProfileSlug(existingSlug, incomingSlug string) bool {
+	inc := strings.TrimSpace(incomingSlug)
+	if inc == "" || IsCorruptedLowerOpaqueID(inc) {
+		return false
+	}
+	ex := strings.TrimSpace(existingSlug)
+	if ex == "" || IsCorruptedLowerOpaqueID(ex) {
+		return true
+	}
+	if IsOpaqueMemberID(ex) && !IsOpaqueMemberID(inc) {
+		return true
+	}
+	return false
+}
+
+// RepairProfileSlugAndURL attempts to recover a valid LinkedIn /in/<slug>/ URL
+// when public_id or profile_url contains a corrupted lowercased opaque ID
+// (acoaa... / acwaa...). Returns ("", "") if unrecoverable so callers never emit
+// a guaranteed-404 LinkedIn link.
+func RepairProfileSlugAndURL(publicID, profileURL, memberURN string) (string, string) {
+	pub, canon := ExtractProfilePublicID(profileURL, publicID)
+	if pub != "" && !IsCorruptedLowerOpaqueID(pub) {
+		return pub, canon
+	}
+	if exactID := ExtractMemberIDFromURN(memberURN); exactID != "" {
+		return exactID, "https://www.linkedin.com/in/" + url.PathEscape(exactID) + "/"
+	}
+	return "", ""
+}
+
+func normalizeProfileSlugValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if IsOpaqueMemberID(s) {
+		return s
+	}
+	return strings.ToLower(s)
+}
 
 // ExtractProfilePublicID extracts the canonical lowercase LinkedIn /in/<slug>
 // identifier from a profile URL or raw publicIdentifier.
@@ -128,7 +204,7 @@ func ExtractProfilePublicID(rawURL, rawPublicID string) (publicID, canonicalURL 
 		if dec, err := url.PathUnescape(id); err == nil && dec != "" {
 			id = dec
 		}
-		id = strings.ToLower(strings.TrimSpace(id))
+		id = normalizeProfileSlugValue(id)
 	} else {
 		id = ""
 	}
@@ -140,7 +216,7 @@ func ExtractProfilePublicID(rawURL, rawPublicID string) (publicID, canonicalURL 
 				if dec, err := url.PathUnescape(slug); err == nil && dec != "" {
 					slug = dec
 				}
-				slug = strings.ToLower(strings.TrimSpace(slug))
+				slug = normalizeProfileSlugValue(slug)
 				if slug != "" {
 					id = slug
 				}
@@ -182,6 +258,76 @@ func ExtractOrgSlug(rawURL, rawSlug string) (slug, canonicalURL string) {
 		}
 	}
 	return s, canonicalURL
+}
+
+// ExtractPostSnowflakeID extracts the 15-20 digit LinkedIn numeric post ID from
+// a post URN (urn:li:activity/share/ugcPost:...) or a LinkedIn post URL.
+func ExtractPostSnowflakeID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if m := postSlugURNPattern.FindStringSubmatch(s); len(m) == 3 {
+		return m[2]
+	}
+	if strings.Contains(s, "urn:li:activity:") || strings.Contains(s, "urn:li:share:") || strings.Contains(s, "urn:li:ugcPost:") {
+		if matches := snowflakeIDRe.FindAllString(s, -1); len(matches) > 0 {
+			return matches[len(matches)-1]
+		}
+	}
+	return ""
+}
+
+// ExtractPostRefFromURL normalizes a LinkedIn post URL (/posts/..., /feed/update/...,
+// /pulse/...), strips tracking query params (utm_*, rcm, lipi, etc.), derives a
+// canonical post URN when a snowflake ID is present, and extracts a clean default title.
+func ExtractPostRefFromURL(rawURL string) (postURN, canonicalURL, defaultTitle string) {
+	canonicalURL = sanitizeLinkedInEnrichmentURL(rawURL)
+	if canonicalURL == "" {
+		return "", "", ""
+	}
+	u, err := url.Parse(canonicalURL)
+	if err != nil {
+		return "", "", ""
+	}
+	lowPath := strings.ToLower(u.Path)
+	if !strings.HasPrefix(lowPath, "/posts/") && !strings.HasPrefix(lowPath, "/feed/update/") && !strings.HasPrefix(lowPath, "/pulse/") {
+		return "", "", ""
+	}
+	if m := feedUpdateURNRe.FindStringSubmatch(u.Path); len(m) == 2 {
+		kind := m[1]
+		// Normalize ugcpost casing.
+		if strings.HasPrefix(strings.ToLower(kind), "urn:li:ugcpost:") {
+			kind = "urn:li:ugcPost:" + kind[len("urn:li:ugcpost:"):]
+		}
+		postURN = CanonicalURN(kind)
+	} else if m := postSlugURNPattern.FindStringSubmatch(u.Path); len(m) == 3 {
+		kind := strings.ToLower(m[1])
+		if kind == "ugcpost" {
+			kind = "ugcPost"
+		}
+		postURN = "urn:li:" + kind + ":" + m[2]
+	}
+
+	if strings.HasPrefix(lowPath, "/posts/") {
+		slug := strings.Trim(u.Path[len("/posts/"):], "/")
+		if idx := strings.IndexByte(slug, '/'); idx >= 0 {
+			slug = slug[:idx]
+		}
+		// Trim trailing -share-<digits>-xxxx or -activity-<digits>-xxxx
+		if loc := postSlugURNPattern.FindStringIndex(slug); loc != nil && loc[0] > 0 {
+			slug = slug[:loc[0]]
+		}
+		slug = strings.Trim(slug, "-_")
+		if slug != "" {
+			words := strings.ReplaceAll(slug, "-", " ")
+			words = strings.Join(strings.Fields(words), " ")
+			if len(words) > 0 {
+				defaultTitle = strings.ToUpper(words[:1]) + words[1:]
+			}
+		}
+	}
+	return postURN, canonicalURL, defaultTitle
 }
 
 // DecodeSnowflakeTime decodes a LinkedIn snowflake ID embedded in an activity,
@@ -264,6 +410,39 @@ func MaxTimestamp(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// SanitizeAvatarDataURI validates a compact raster avatar data URI
+// (image/webp, image/jpeg, or image/png, <= 48 KiB encoded). Rejects SVG and
+// malformed payloads so stored avatars are always safe and lightweight in SQLite.
+func SanitizeAvatarDataURI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 49_152 {
+		return ""
+	}
+	var prefix string
+	for _, allowed := range []string{
+		"data:image/webp;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/png;base64,",
+	} {
+		if strings.HasPrefix(s, allowed) {
+			prefix = allowed
+			break
+		}
+	}
+	if prefix == "" {
+		return ""
+	}
+	b64 := s[len(prefix):]
+	if len(b64) < 32 {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) < 24 || len(decoded) > 36_864 {
+		return ""
+	}
+	return prefix + b64
 }
 
 // NowUTC returns the current UTC timestamp in RFC3339 format.

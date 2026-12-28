@@ -26,6 +26,7 @@ type IngestBatchRequest struct {
 	Organizations   []OrganizationInput `json:"organizations,omitempty"`
 	Profiles        []ProfileInput      `json:"profiles,omitempty"`
 	Connections     []ConnectionInput   `json:"connections,omitempty"`
+	Follows         []FollowInput       `json:"follows,omitempty"`
 	Posts           []PostInput         `json:"posts,omitempty"`
 	Comments        []CommentInput      `json:"comments,omitempty"`
 	Conversations   []ConversationInput `json:"conversations,omitempty"`
@@ -49,27 +50,47 @@ type OrganizationInput struct {
 	Tagline  string `json:"tagline,omitempty"`
 	Website  string `json:"website,omitempty"`
 	OrgURL   string `json:"org_url,omitempty"`
+	LogoURL  string `json:"logo_url,omitempty"`
+	LogoData string `json:"logo_data,omitempty"`
+}
+
+type ExperienceInput struct {
+	Title          string   `json:"title,omitempty"`
+	CompanyName    string   `json:"company_name,omitempty"`
+	CompanySlug    string   `json:"company_slug,omitempty"`
+	CompanyURL     string   `json:"company_url,omitempty"`
+	CompanyLogoURL string   `json:"company_logo_url,omitempty"`
+	EmploymentType string   `json:"employment_type,omitempty"`
+	DateRange      string   `json:"date_range,omitempty"`
+	Duration       string   `json:"duration,omitempty"`
+	Location       string   `json:"location,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	Skills         []string `json:"skills,omitempty"`
+	IsCurrent      bool     `json:"is_current,omitempty"`
 }
 
 type ProfileInput struct {
-	MemberURN        string `json:"member_urn,omitempty"`
-	PublicID         string `json:"public_id,omitempty"`
-	ProfileURL       string `json:"profile_url,omitempty"`
-	FullName         string `json:"full_name,omitempty"`
-	FirstName        string `json:"first_name,omitempty"`
-	LastName         string `json:"last_name,omitempty"`
-	Headline         string `json:"headline,omitempty"`
-	Location         string `json:"location,omitempty"`
-	CurrentCompany   string `json:"current_company,omitempty"`
-	CurrentTitle     string `json:"current_title,omitempty"`
-	About            string `json:"about,omitempty"`
-	Industry         string `json:"industry,omitempty"`
-	Email            string `json:"email,omitempty"`
-	FollowerCount    int    `json:"follower_count,omitempty"`
-	ConnectionDegree string `json:"connection_degree,omitempty"`
-	AvatarURL        string `json:"avatar_url,omitempty"`
-	DetailLevel      string `json:"detail_level,omitempty"` // ref, card, full
-	Notes            string `json:"notes,omitempty"`
+	MemberURN        string            `json:"member_urn,omitempty"`
+	PublicID         string            `json:"public_id,omitempty"`
+	ProfileURL       string            `json:"profile_url,omitempty"`
+	FullName         string            `json:"full_name,omitempty"`
+	FirstName        string            `json:"first_name,omitempty"`
+	LastName         string            `json:"last_name,omitempty"`
+	Headline         string            `json:"headline,omitempty"`
+	Location         string            `json:"location,omitempty"`
+	CurrentCompany   string            `json:"current_company,omitempty"`
+	CurrentTitle     string            `json:"current_title,omitempty"`
+	About            string            `json:"about,omitempty"`
+	Industry         string            `json:"industry,omitempty"`
+	Email            string            `json:"email,omitempty"`
+	FollowerCount    int               `json:"follower_count,omitempty"`
+	ConnectionDegree string            `json:"connection_degree,omitempty"`
+	AvatarURL        string            `json:"avatar_url,omitempty"`
+	AvatarData       string            `json:"avatar_data,omitempty"`
+	DetailLevel       string            `json:"detail_level,omitempty"` // ref, card, full
+	Notes             string            `json:"notes,omitempty"`
+	Experiences       []ExperienceInput `json:"experiences,omitempty"`
+	ExperiencesSynced bool              `json:"experiences_synced,omitempty"`
 }
 
 type ConnectionInput struct {
@@ -88,6 +109,21 @@ type ConnectionInput struct {
 	Notes              string `json:"notes,omitempty"`
 }
 
+type FollowInput struct {
+	Direction       string `json:"direction,omitempty"` // follower | following
+	ProfileURN      string `json:"profile_urn,omitempty"`
+	ProfilePublicID string `json:"profile_public_id,omitempty"`
+	ProfileURL      string `json:"profile_url,omitempty"`
+	ProfileName     string `json:"profile_name,omitempty"`
+	Headline        string `json:"headline,omitempty"`
+	CurrentCompany  string `json:"current_company,omitempty"`
+	CurrentTitle    string `json:"current_title,omitempty"`
+	AvatarURL       string `json:"avatar_url,omitempty"`
+	AvatarData      string `json:"avatar_data,omitempty"`
+	IsMutual        bool   `json:"is_mutual,omitempty"`
+	Source          string `json:"source,omitempty"`
+}
+
 type PostInput struct {
 	PostURN            string `json:"post_urn,omitempty"`
 	URL                string `json:"url,omitempty"`
@@ -104,23 +140,30 @@ type PostInput struct {
 	ReactionsCount     int    `json:"reactions_count,omitempty"`
 	CommentsCount      int    `json:"comments_count,omitempty"`
 	RepostsCount       int    `json:"reposts_count,omitempty"`
+	ImpressionsCount   int    `json:"impressions_count,omitempty"`
 	IsSponsored        bool   `json:"is_sponsored,omitempty"`
+	IsMine             bool   `json:"is_mine,omitempty"`
+	AnalyticsUpdatedAt string `json:"analytics_updated_at,omitempty"`
 	Source             string `json:"source,omitempty"`
 }
 
 type CommentInput struct {
-	CommentURN         string `json:"comment_urn,omitempty"`
-	PostURN            string `json:"post_urn,omitempty"`
-	ParentCommentURN   string `json:"parent_comment_urn,omitempty"`
-	AuthorProfileURN   string `json:"author_profile_urn,omitempty"`
-	AuthorPublicID     string `json:"author_public_id,omitempty"`
-	AuthorProfileURL   string `json:"author_profile_url,omitempty"`
-	AuthorName         string `json:"author_name,omitempty"`
-	AuthorHeadline     string `json:"author_headline,omitempty"`
-	Text               string `json:"text,omitempty"`
-	PublishedAt        string `json:"published_at,omitempty"`
-	PublishedPrecision string `json:"published_precision,omitempty"`
-	ReactionsCount     int    `json:"reactions_count,omitempty"`
+	CommentURN           string `json:"comment_urn,omitempty"`
+	PostURN              string `json:"post_urn,omitempty"`
+	PostURL              string `json:"post_url,omitempty"`
+	ParentCommentURN     string `json:"parent_comment_urn,omitempty"`
+	ParentAuthorPublicID string `json:"parent_author_public_id,omitempty"`
+	ParentAuthorName     string `json:"parent_author_name,omitempty"`
+	ParentTextPrefix     string `json:"parent_text_prefix,omitempty"`
+	AuthorProfileURN     string `json:"author_profile_urn,omitempty"`
+	AuthorPublicID       string `json:"author_public_id,omitempty"`
+	AuthorProfileURL     string `json:"author_profile_url,omitempty"`
+	AuthorName           string `json:"author_name,omitempty"`
+	AuthorHeadline       string `json:"author_headline,omitempty"`
+	Text                 string `json:"text,omitempty"`
+	PublishedAt          string `json:"published_at,omitempty"`
+	PublishedPrecision   string `json:"published_precision,omitempty"`
+	ReactionsCount       int    `json:"reactions_count,omitempty"`
 }
 
 type ConversationInput struct {

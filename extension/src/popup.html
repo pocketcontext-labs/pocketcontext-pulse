@@ -38,64 +38,101 @@
         }
       }
       * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
       body {
         margin: 0;
-        width: 356px;
+        width: 400px;
         background: var(--pc-bg);
         color: var(--pc-text);
         font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 13px;
+        font-size: 12px;
         -webkit-font-smoothing: antialiased;
       }
-      .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-      .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-      .brand { display: flex; align-items: center; gap: 10px; }
-      .brand-title { font-weight: 600; font-size: 13px; color: var(--pc-text); line-height: 1.2; letter-spacing: -0.01em; }
-      .brand-sub { font-size: 10px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pc-accent); line-height: 1.3; }
+      .wrap { padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+      .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .brand { display: flex; align-items: center; gap: 8px; }
+      .brand-title { font-weight: 600; font-size: 12.5px; color: var(--pc-text); line-height: 1.15; letter-spacing: -0.01em; }
+      .brand-sub { font-size: 9.5px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pc-accent); line-height: 1.25; }
+      .header-right { display: flex; align-items: center; gap: 8px; }
       .toggle {
-        display: inline-flex; align-items: center; gap: 6px;
-        cursor: pointer; font-size: 12px; font-weight: 500; color: var(--pc-text-muted);
+        display: inline-flex; align-items: center; gap: 5px;
+        cursor: pointer; font-size: 11.5px; font-weight: 500; color: var(--pc-text-muted);
       }
-      .toggle input { accent-color: var(--pc-accent); }
-      .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .toggle input { accent-color: var(--pc-accent); margin: 0; }
+      .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
       .stat {
-        background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 10px; padding: 8px 10px;
+        background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 9px; padding: 6px 9px;
+        display: flex; align-items: baseline; justify-content: space-between; gap: 4px;
       }
-      .stat-label { font-size: 10px; font-weight: 500; color: var(--pc-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-      .stat-val { font-size: 16px; font-weight: 700; color: var(--pc-text); margin-top: 2px; }
-      .card { background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-      label { font-size: 11px; font-weight: 500; color: var(--pc-text-muted); display: block; margin-bottom: 3px; }
+      .stat-label { font-size: 9.5px; font-weight: 600; color: var(--pc-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .stat-val { font-size: 15px; font-weight: 700; color: var(--pc-text); }
+      .card { background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; }
+      label { font-size: 10.5px; font-weight: 500; color: var(--pc-text-muted); display: block; margin-bottom: 2px; }
       input[type="text"], input[type="password"] {
-        width: 100%; background: var(--pc-surface); border: 1px solid var(--pc-border-strong); border-radius: 8px;
-        color: var(--pc-text); padding: 7px 10px; font-size: 12px; outline: none; font-family: inherit;
+        width: 100%; background: var(--pc-bg); border: 1px solid var(--pc-border-strong); border-radius: 7px;
+        color: var(--pc-text); padding: 6px 9px; font-size: 11.5px; outline: none; font-family: inherit;
       }
       input:focus { border-color: var(--pc-accent); box-shadow: 0 0 0 1px var(--pc-accent); }
-      .row { display: flex; gap: 8px; }
+      .row { display: flex; gap: 6px; }
       button {
-        flex: 1; border: 1px solid transparent; border-radius: 8px; padding: 7px 10px;
-        font-size: 12px; font-weight: 500; cursor: pointer; font-family: inherit;
+        flex: 1; border: 1px solid transparent; border-radius: 7px; padding: 6px 9px;
+        font-size: 11.5px; font-weight: 500; cursor: pointer; font-family: inherit;
         transition: background-color 140ms ease, border-color 140ms ease;
       }
       .btn-primary { background: var(--pc-accent); color: var(--pc-accent-text); }
       .btn-primary:hover { background: var(--pc-accent-hover); }
       .btn-secondary { background: var(--pc-surface); color: var(--pc-text); border-color: var(--pc-border-strong); }
       .btn-secondary:hover { background: var(--pc-surface-subtle); }
-      .status { font-size: 11px; border-radius: 8px; padding: 8px 10px; line-height: 1.4; border: 1px solid var(--pc-border); }
+      .btn-danger { background: var(--pc-danger-soft); color: var(--pc-danger); border-color: transparent; }
+      .btn-danger:hover { filter: brightness(0.96); }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .btn-mini {
+        flex: 0 0 auto; padding: 3px 7px; font-size: 10.5px; font-weight: 500; border-radius: 6px;
+        background: var(--pc-surface); color: var(--pc-text); border: 1px solid var(--pc-border-strong); cursor: pointer;
+      }
+      .btn-mini:hover { background: var(--pc-surface-subtle); }
+      .btn-mini.active { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
+      .status { font-size: 11px; border-radius: 7px; padding: 6px 9px; line-height: 1.3; border: 1px solid var(--pc-border); }
       .status.ok { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
       .status.err { background: var(--pc-danger-soft); color: var(--pc-danger); border-color: transparent; }
       .status.info { background: var(--pc-surface); color: var(--pc-text-muted); }
-      .diag { font-size: 11px; color: var(--pc-text-muted); background: var(--pc-surface); border: 1px solid var(--pc-border); border-radius: 8px; padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .diag {
+        font-size: 10.5px; color: var(--pc-text-muted); background: var(--pc-surface); border: 1px solid var(--pc-border);
+        border-radius: 7px; padding: 4px 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
       .diag-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .btn-mini { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; border-radius: 6px; background: var(--pc-surface-subtle); color: var(--pc-text); border: 1px solid var(--pc-border-strong); cursor: pointer; }
-      .btn-mini:hover { background: var(--pc-border); }
-      .foot { font-size: 11px; color: var(--pc-text-muted); display: flex; justify-content: space-between; }
+      .ap-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .ap-title-row { display: flex; align-items: center; gap: 6px; }
+      .ap-title { font-size: 11.5px; font-weight: 600; color: var(--pc-text); }
+      .ap-badge {
+        font-size: 9.5px; font-weight: 600; padding: 1.5px 6px; border-radius: 999px;
+        text-transform: uppercase; letter-spacing: 0.04em; background: var(--pc-surface-subtle); color: var(--pc-text-muted);
+      }
+      .ap-badge.running { background: var(--pc-accent-soft); color: var(--pc-accent); }
+      .ap-badge.blocked { background: var(--pc-danger-soft); color: var(--pc-danger); }
+      .ap-quota { font-size: 10.5px; font-weight: 600; color: var(--pc-text-muted); }
+      .ap-kinds { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; }
+      .ap-kind {
+        display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 4px 7px;
+        border: 1px solid var(--pc-border); border-radius: 7px; background: var(--pc-bg); font-size: 11px; color: var(--pc-text); cursor: pointer; margin: 0;
+      }
+      .ap-kind-left { display: flex; align-items: center; gap: 5px; }
+      .ap-kind input { accent-color: var(--pc-accent); margin: 0; }
+      .ap-count { font-size: 10px; font-weight: 600; color: var(--pc-text-muted); }
+      .ap-msg { font-size: 10.5px; line-height: 1.3; color: var(--pc-text-muted); background: var(--pc-bg); border-radius: 6px; padding: 5px 7px; word-break: break-word; }
+      .ap-msg.err { background: var(--pc-danger-soft); color: var(--pc-danger); }
+      .ap-opt { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--pc-text-muted); margin: 0; }
+      .ap-opt-label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0; }
+      .ap-opt-label input { accent-color: var(--pc-accent); margin: 0; }
+      .ap-hint-inline { font-size: 9.5px; color: var(--pc-text-muted); opacity: 0.85; }
+      .foot { font-size: 10.5px; color: var(--pc-text-muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     </style>
   </head>
   <body>
     <div class="wrap">
       <div class="header">
         <div class="brand">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
             <rect x="2" y="2" width="28" height="28" rx="8" fill="var(--pc-accent)" />
             <path d="M6.8 15.2h3.5l2.5-6.4 3.1 10.6 2.7-6.2 1.9 2h4.7" fill="none" stroke="var(--pc-accent-text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
             <rect x="7.5" y="23.4" width="11.5" height="2.4" rx="1.2" fill="var(--pc-accent-text)" opacity="0.78" />
@@ -106,40 +143,112 @@
             <div class="brand-sub">Pulse</div>
           </div>
         </div>
-        <label class="toggle">
-          <input id="enabledToggle" type="checkbox" />
-          <span id="enabledLabel">Active</span>
-        </label>
-      </div>
-
-      <div class="stats">
-        <div class="stat">
-          <div class="stat-label">Queued</div>
-          <div class="stat-val" id="queueCount">0</div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">Captured</div>
-          <div class="stat-val" id="capturedCount">0</div>
-        </div>
-        <div class="stat">
-          <div class="stat-label">Upserted</div>
-          <div class="stat-val" id="upsertedCount">0</div>
+        <div class="header-right">
+          <label class="toggle">
+            <input id="enabledToggle" type="checkbox" />
+            <span id="enabledLabel">Active</span>
+          </label>
+          <button id="settingsToggleBtn" class="btn-mini" title="Server URL & Token settings">Settings</button>
         </div>
       </div>
 
-      <div id="statusBox" class="status info">Browse LinkedIn normally; batches sync automatically.</div>
+      <!-- Main view (fits cleanly without scrolling) -->
+      <div id="mainView" style="display: flex; flex-direction: column; gap: 8px;">
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">Queued</span>
+            <span class="stat-val" id="queueCount">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Captured</span>
+            <span class="stat-val" id="capturedCount">0</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Upserted</span>
+            <span class="stat-val" id="upsertedCount">0</span>
+          </div>
+        </div>
 
-      <div class="diag">
-        <span id="diagSummary" class="diag-text">Hook: waiting for LinkedIn reload…</span>
-        <button id="copyDiagBtn" class="btn-mini">Copy debug</button>
+        <div id="statusBox" class="status info">Browse LinkedIn normally; batches sync automatically.</div>
+
+        <div class="row">
+          <button id="syncBtn" class="btn-primary" type="button">Sync now</button>
+          <button id="testBtn" class="btn-secondary" type="button">Test</button>
+          <button id="copyDiagBtn" class="btn-secondary" type="button" style="flex: 0 0 auto;">Copy debug</button>
+        </div>
+
+        <div id="postCollectCard" class="card" hidden>
+          <div class="ap-head">
+            <div class="ap-title-row">
+              <span class="ap-title">This LinkedIn Post</span>
+              <span id="pcBadge" class="ap-badge">Post</span>
+            </div>
+            <a id="pcOpenPulseLink" href="#" target="_blank" rel="noreferrer" hidden style="font-size: 10.5px; font-weight: 600; color: var(--pc-accent); text-decoration: none;">Open audience ↗</a>
+          </div>
+          <div id="pcMessage" class="ap-msg">Track this post in Pulse or expand "Load more comments" slowly (3.5–6.5s).</div>
+          <div class="row">
+            <button id="pcTrackBtn" class="btn-secondary">Track post</button>
+            <button id="pcStartBtn" class="btn-primary">Collect comments</button>
+            <button id="pcStopBtn" class="btn-danger" hidden>Stop</button>
+          </div>
+        </div>
+
+        <div id="lastTrackedBanner" class="diag" hidden>
+          <span id="lastTrackedText" class="diag-text"></span>
+          <a id="lastTrackedLink" href="#" target="_blank" rel="noreferrer" class="btn-mini" style="text-decoration: none;">Open ↗</a>
+        </div>
+
+        <div class="card">
+          <div class="ap-head">
+            <div class="ap-title-row">
+              <span class="ap-title">Autopilot</span>
+              <span id="apBadge" class="ap-badge">Idle</span>
+            </div>
+            <span id="apQuota" class="ap-quota">0 visited</span>
+          </div>
+          <div class="ap-kinds">
+            <label class="ap-kind">
+              <span class="ap-kind-left"><input id="apKindProfiles" type="checkbox" checked />Profiles</span>
+              <span id="apCountProfiles" class="ap-count">0</span>
+            </label>
+            <label class="ap-kind">
+              <span class="ap-kind-left"><input id="apKindConversations" type="checkbox" checked />Messages</span>
+              <span id="apCountConversations" class="ap-count">0</span>
+            </label>
+            <label class="ap-kind">
+              <span class="ap-kind-left"><input id="apKindPosts" type="checkbox" checked />Posts</span>
+              <span id="apCountPosts" class="ap-count">0</span>
+            </label>
+            <label class="ap-kind">
+              <span class="ap-kind-left"><input id="apKindOrganizations" type="checkbox" checked />Companies</span>
+              <span id="apCountOrganizations" class="ap-count">0</span>
+            </label>
+            <label class="ap-kind" style="grid-column: 1 / -1;">
+              <span class="ap-kind-left"><input id="apKindFollows" type="checkbox" checked />Followers &amp; Following</span>
+              <span id="apCountFollows" class="ap-count">0</span>
+            </label>
+          </div>
+          <div id="apMessage" class="ap-msg">Idle. Click Start to visit missing items until you Stop.</div>
+          <div class="row">
+            <button id="apStartBtn" class="btn-primary" type="button">Start</button>
+            <button id="apStopBtn" class="btn-danger" type="button" hidden>Stop</button>
+          </div>
+          <div class="ap-opt">
+            <label class="ap-opt-label" title="Also revisit FULL profiles &amp; companies missing saved avatars, experiences, or company logos">
+              <input id="apMissingAvatarsToggle" type="checkbox" />
+              Missing avatars &amp; logos
+            </label>
+            <span class="ap-hint-inline">Current tab · full speed</span>
+          </div>
+        </div>
       </div>
 
-      <div class="row">
-        <button id="syncBtn" class="btn-primary">Sync now</button>
-        <button id="testBtn" class="btn-secondary">Test connection</button>
-      </div>
-
-      <div class="card">
+      <!-- Settings view (toggled via Settings button, or shown automatically when unconfigured) -->
+      <div id="settingsView" class="card" hidden>
+        <div class="ap-head">
+          <span class="ap-title">Server Connection</span>
+          <button id="settingsBackBtn" class="btn-mini">Done</button>
+        </div>
         <div>
           <label for="serverUrl">Pulse Server URL</label>
           <input id="serverUrl" type="text" placeholder="https://dev-pulse-xxx.bigconfig.online" />
@@ -148,12 +257,15 @@
           <label for="ingestToken">Write-Only Ingest Token</label>
           <input id="ingestToken" type="password" placeholder="pulse_ing_..." />
         </div>
-        <button id="saveBtn" class="btn-secondary">Save settings</button>
+        <div class="row">
+          <button id="saveBtn" class="btn-primary">Save settings</button>
+          <button id="settingsTestBtn" class="btn-secondary">Test connection</button>
+        </div>
       </div>
 
       <div class="foot">
+        <span id="diagSummary" class="diag-text" style="max-width: 230px;">Hook: waiting…</span>
         <span id="lastSync">Last sync: —</span>
-        <span>100% passive</span>
       </div>
     </div>
     <script type="module" src="popup.js"></script>

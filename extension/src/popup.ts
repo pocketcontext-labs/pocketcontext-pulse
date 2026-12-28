@@ -1,4 +1,5 @@
-import type { PulseConfig, PulseDiagnostics, PulseStats } from "./background";
+import type { AutopilotConfig, AutopilotState, EnrichmentKind } from "./autopilot";
+import type { LastTrackedPost, PulseConfig, PulseDiagnostics, PulseStats } from "./background";
 
 const enabledToggle = document.getElementById("enabledToggle") as HTMLInputElement;
 const enabledLabel = document.getElementById("enabledLabel") as HTMLSpanElement;
@@ -14,8 +15,62 @@ const lastSync = document.getElementById("lastSync") as HTMLSpanElement;
 const saveBtn = document.getElementById("saveBtn") as HTMLButtonElement;
 const syncBtn = document.getElementById("syncBtn") as HTMLButtonElement;
 const testBtn = document.getElementById("testBtn") as HTMLButtonElement;
+const settingsToggleBtn = document.getElementById("settingsToggleBtn") as HTMLButtonElement;
+const settingsBackBtn = document.getElementById("settingsBackBtn") as HTMLButtonElement;
+const settingsTestBtn = document.getElementById("settingsTestBtn") as HTMLButtonElement;
+const mainView = document.getElementById("mainView") as HTMLDivElement;
+const settingsView = document.getElementById("settingsView") as HTMLDivElement;
+
+// Autopilot UI controls
+const apBadge = document.getElementById("apBadge") as HTMLSpanElement;
+const apQuota = document.getElementById("apQuota") as HTMLSpanElement;
+const apMessage = document.getElementById("apMessage") as HTMLDivElement;
+const apStartBtn = document.getElementById("apStartBtn") as HTMLButtonElement;
+const apStopBtn = document.getElementById("apStopBtn") as HTMLButtonElement;
+const apMissingAvatarsToggle = document.getElementById("apMissingAvatarsToggle") as HTMLInputElement;
+
+// Post comment collector & quick-track UI controls (shown only on LinkedIn post pages)
+const postCollectCard = document.getElementById("postCollectCard") as HTMLDivElement;
+const pcBadge = document.getElementById("pcBadge") as HTMLSpanElement;
+const pcMessage = document.getElementById("pcMessage") as HTMLDivElement;
+const pcTrackBtn = document.getElementById("pcTrackBtn") as HTMLButtonElement;
+const pcOpenPulseLink = document.getElementById("pcOpenPulseLink") as HTMLAnchorElement;
+const pcStartBtn = document.getElementById("pcStartBtn") as HTMLButtonElement;
+const pcStopBtn = document.getElementById("pcStopBtn") as HTMLButtonElement;
+const lastTrackedBanner = document.getElementById("lastTrackedBanner") as HTMLDivElement;
+const lastTrackedText = document.getElementById("lastTrackedText") as HTMLSpanElement;
+const lastTrackedLink = document.getElementById("lastTrackedLink") as HTMLAnchorElement;
+
+const kindInputs: Record<EnrichmentKind, HTMLInputElement> = {
+  profiles: document.getElementById("apKindProfiles") as HTMLInputElement,
+  conversations: document.getElementById("apKindConversations") as HTMLInputElement,
+  posts: document.getElementById("apKindPosts") as HTMLInputElement,
+  organizations: document.getElementById("apKindOrganizations") as HTMLInputElement,
+  follows: document.getElementById("apKindFollows") as HTMLInputElement,
+};
+
+const kindCounts: Record<EnrichmentKind, HTMLSpanElement> = {
+  profiles: document.getElementById("apCountProfiles") as HTMLSpanElement,
+  conversations: document.getElementById("apCountConversations") as HTMLSpanElement,
+  posts: document.getElementById("apCountPosts") as HTMLSpanElement,
+  organizations: document.getElementById("apCountOrganizations") as HTMLSpanElement,
+  follows: document.getElementById("apCountFollows") as HTMLSpanElement,
+};
 
 let latestDiag: PulseDiagnostics | null = null;
+let latestApConfig: AutopilotConfig | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pcPollTimer: ReturnType<typeof setInterval> | null = null;
+let settingsOpen = false;
+let settingsAutoChecked = false;
+
+function setSettingsOpen(open: boolean) {
+  settingsOpen = open;
+  mainView.hidden = open;
+  settingsView.hidden = !open;
+  settingsToggleBtn.classList.toggle("active", open);
+  settingsToggleBtn.textContent = open ? "Back" : "Settings";
+}
 
 function setStatus(kind: "ok" | "err" | "info", msg: string) {
   statusBox.className = `status ${kind}`;
@@ -36,16 +91,83 @@ function renderDiag(diag?: PulseDiagnostics) {
   diagSummary.textContent = `Hook: fetch=${p.fetchSeen} flag=${p.flagshipMatched || 0} voy=${p.voyagerMatched} emit=${p.emitted}`;
 }
 
+function renderAutopilot(cfg?: AutopilotConfig, state?: AutopilotState, configured?: boolean) {
+  if (!cfg || !state) return;
+  latestApConfig = cfg;
+
+  const statusLabels: Record<AutopilotState["status"], string> = {
+    idle: "Idle",
+    running: "Running",
+    blocked: "Blocked",
+  };
+  apBadge.textContent = statusLabels[state.status] || "Idle";
+  apBadge.className = `ap-badge ${state.status}`;
+  apQuota.textContent = `${state.visitedToday} visited`;
+
+  const isRunning = state.status === "running";
+  for (const kind of Object.keys(kindInputs) as EnrichmentKind[]) {
+    kindInputs[kind].checked = Boolean(cfg.kinds[kind]);
+    kindInputs[kind].disabled = isRunning;
+    kindCounts[kind].textContent = String(state.serverCounts?.[kind] ?? 0);
+  }
+  apMissingAvatarsToggle.checked = Boolean(cfg.includeMissingAvatars);
+
+  apMessage.textContent = state.blockedReason || state.lastMessage || "Idle.";
+  apMessage.className = state.status === "blocked" ? "ap-msg err" : "ap-msg";
+
+  apStartBtn.hidden = isRunning;
+  apStartBtn.disabled = !configured;
+  apStopBtn.hidden = !isRunning;
+
+  if (isRunning && pollTimer === null) {
+    pollTimer = setInterval(() => {
+      void refresh();
+    }, 2000);
+  } else if (!isRunning && pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function renderLastTracked(last?: LastTrackedPost | null) {
+  if (!last || (!last.id && !last.error)) {
+    lastTrackedBanner.hidden = true;
+    return;
+  }
+  // Only show recent right-click track results (within last 15 minutes) when not on that post card.
+  const ageMs = last.trackedAt ? Date.now() - Date.parse(last.trackedAt) : Number.POSITIVE_INFINITY;
+  if (ageMs > 15 * 60_000) {
+    lastTrackedBanner.hidden = true;
+    return;
+  }
+  lastTrackedBanner.hidden = false;
+  if (last.error) {
+    lastTrackedText.textContent = last.error;
+    lastTrackedLink.hidden = true;
+  } else {
+    lastTrackedText.textContent = `Tracked: ${last.title || last.url}`;
+    lastTrackedLink.href = last.pulseUrl;
+    lastTrackedLink.hidden = !last.pulseUrl;
+  }
+}
+
 function renderState(res: {
   config: PulseConfig;
   stats: PulseStats;
   queueLength: number;
   diag?: PulseDiagnostics;
+  autopilotConfig?: AutopilotConfig;
+  autopilotState?: AutopilotState;
+  lastTrackedPost?: LastTrackedPost | null;
 }) {
   enabledToggle.checked = res.config.enabled;
   enabledLabel.textContent = res.config.enabled ? "Active" : "Paused";
-  serverUrl.value = res.config.serverUrl || "";
-  ingestToken.value = res.config.ingestToken || "";
+  if (document.activeElement !== serverUrl) {
+    serverUrl.value = res.config.serverUrl || "";
+  }
+  if (document.activeElement !== ingestToken) {
+    ingestToken.value = res.config.ingestToken || "";
+  }
   queueCount.textContent = String(res.queueLength);
   capturedCount.textContent = String(res.stats.capturedToday);
   upsertedCount.textContent = String(res.stats.upsertedToday);
@@ -54,7 +176,16 @@ function renderState(res: {
     : "Last sync: —";
   renderDiag(res.diag);
 
-  if (!res.config.serverUrl || !res.config.ingestToken) {
+  const configured = Boolean(res.config.serverUrl && res.config.ingestToken);
+  if (!settingsAutoChecked) {
+    settingsAutoChecked = true;
+    if (!configured) setSettingsOpen(true);
+  }
+  renderAutopilot(res.autopilotConfig, res.autopilotState, configured);
+  renderLastTracked(res.lastTrackedPost);
+  pcTrackBtn.disabled = !configured;
+
+  if (!configured) {
     setStatus("info", "Paste your Pulse Server URL and Ingest Token below.");
   } else if (res.stats.lastError) {
     setStatus("err", res.stats.lastError);
@@ -78,6 +209,14 @@ enabledToggle.addEventListener("change", async () => {
   await refresh();
 });
 
+settingsToggleBtn.addEventListener("click", () => {
+  setSettingsOpen(!settingsOpen);
+});
+
+settingsBackBtn.addEventListener("click", () => {
+  setSettingsOpen(false);
+});
+
 saveBtn.addEventListener("click", async () => {
   const url = serverUrl.value.trim().replace(/\/+$/, "");
   const token = ingestToken.value.trim();
@@ -86,24 +225,33 @@ saveBtn.addEventListener("click", async () => {
     config: { serverUrl: url, ingestToken: token },
   });
   setStatus("ok", "Settings saved.");
+  if (url && token) setSettingsOpen(false);
   await refresh();
 });
 
-testBtn.addEventListener("click", async () => {
+async function runConnectionTest() {
   setStatus("info", "Testing connection (waking Drop if sleeping)…");
   const res = await chrome.runtime.sendMessage({ type: "PULSE_PING" });
   if (res?.ok) {
     setStatus("ok", `Connected to Pulse (${res.label || "OK"}).`);
+    await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" });
+    await refresh();
   } else {
     setStatus("err", res?.error || "Connection failed.");
   }
-});
+}
+
+testBtn.addEventListener("click", () => void runConnectionTest());
+settingsTestBtn.addEventListener("click", () => void runConnectionTest());
 
 syncBtn.addEventListener("click", async () => {
-  setStatus("info", "Syncing queued captures…");
+  syncBtn.disabled = true;
+  setStatus("info", "Syncing entire backlog to Pulse…");
   const res = await chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" });
+  syncBtn.disabled = false;
   if (res?.ok) {
-    setStatus("ok", `Synced! Upserted ${res.upserted} records (${res.remaining} remaining).`);
+    const batchTxt = res.batches > 1 ? ` in ${res.batches} batches` : "";
+    setStatus("ok", `Synced${batchTxt}! Upserted ${res.upserted} records (${res.remaining} remaining).`);
   } else {
     setStatus("err", res?.error || "Sync failed.");
   }
@@ -123,4 +271,159 @@ copyDiagBtn.addEventListener("click", async () => {
   }
 });
 
-void refresh();
+for (const kind of Object.keys(kindInputs) as EnrichmentKind[]) {
+  kindInputs[kind].addEventListener("change", async () => {
+    const nextKinds = {
+      ...(latestApConfig?.kinds || {
+        profiles: true,
+        conversations: true,
+        posts: true,
+        organizations: true,
+        follows: true,
+      }),
+      [kind]: kindInputs[kind].checked,
+    };
+    await chrome.runtime.sendMessage({
+      type: "PULSE_AUTOPILOT_SET_CONFIG",
+      config: { kinds: nextKinds },
+    });
+    await refresh();
+  });
+}
+
+apMissingAvatarsToggle.addEventListener("change", async () => {
+  await chrome.runtime.sendMessage({
+    type: "PULSE_AUTOPILOT_SET_CONFIG",
+    config: { includeMissingAvatars: apMissingAvatarsToggle.checked },
+  });
+  await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" });
+  await refresh();
+});
+
+apStartBtn.addEventListener("click", async () => {
+  apMessage.textContent = "Loading enrichment queue…";
+  apMessage.className = "ap-msg";
+  const res = await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_START" });
+  if (!res?.ok && res?.error) {
+    apMessage.textContent = res.error;
+    apMessage.className = "ap-msg err";
+  }
+  await refresh();
+});
+
+apStopBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_STOP" });
+  await refresh();
+});
+
+async function refreshPostCollector() {
+  const res = (await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_STATUS" })) as {
+    ok?: boolean;
+    isPostPage?: boolean;
+    isCreatorPosts?: boolean;
+    isFollowersPage?: boolean;
+    isFollowingPage?: boolean;
+    running?: boolean;
+    expanded?: number;
+    maxExpansions?: number;
+    message?: string;
+  } | null;
+  if (!res || (!res.isPostPage && !res.isCreatorPosts && !res.isFollowersPage && !res.isFollowingPage)) {
+    postCollectCard.hidden = true;
+    if (pcPollTimer !== null) {
+      clearInterval(pcPollTimer);
+      pcPollTimer = null;
+    }
+    return;
+  }
+  postCollectCard.hidden = false;
+  const running = Boolean(res.running);
+  const titleEl = postCollectCard.querySelector(".ap-title");
+  if (res.isFollowersPage || res.isFollowingPage) {
+    const label = res.isFollowersPage ? "Followers" : "Following";
+    if (titleEl) titleEl.textContent = `LinkedIn ${label}`;
+    pcTrackBtn.hidden = true;
+    pcStartBtn.textContent = `Load all ${label.toLowerCase()}`;
+    pcBadge.textContent = running ? `Scrolling (${res.expanded || 0})` : label;
+    pcMessage.textContent =
+      res.message || `Scroll automatically to capture all ${label.toLowerCase()} into Pulse.`;
+  } else if (res.isCreatorPosts) {
+    if (titleEl) titleEl.textContent = "My Posts Analytics";
+    pcTrackBtn.hidden = true;
+    pcStartBtn.textContent = "Load all posts";
+    pcBadge.textContent = running ? `Loading (${res.expanded || 0}/${res.maxExpansions || 20})` : "Creator";
+    pcMessage.textContent =
+      res.message || "Load more posts slowly (3.5–6.5s) to sync all post analytics to Pulse.";
+  } else {
+    if (titleEl) titleEl.textContent = "This LinkedIn Post";
+    pcTrackBtn.hidden = false;
+    pcStartBtn.textContent = "Collect comments";
+    pcBadge.textContent = running ? `Running (${res.expanded || 0}/${res.maxExpansions || 60})` : "Post";
+    pcMessage.textContent =
+      res.message || "Sorts by Most recent, scrolls down, clicks More & See reply to capture every comment.";
+  }
+  pcBadge.className = running ? "ap-badge running" : "ap-badge";
+  pcStartBtn.hidden = running;
+  pcStopBtn.hidden = !running;
+
+  if (running && pcPollTimer === null) {
+    pcPollTimer = setInterval(() => {
+      void refreshPostCollector();
+      void refresh();
+    }, 1500);
+  } else if (!running && pcPollTimer !== null) {
+    clearInterval(pcPollTimer);
+    pcPollTimer = null;
+  }
+}
+
+pcTrackBtn.addEventListener("click", async () => {
+  pcTrackBtn.disabled = true;
+  pcMessage.textContent = "Adding post to Pulse Tracked Posts…";
+  pcMessage.className = "ap-msg";
+  const res = (await chrome.runtime.sendMessage({ type: "PULSE_TRACK_CURRENT_POST" })) as {
+    ok?: boolean;
+    tracked?: LastTrackedPost;
+    error?: string;
+  } | null;
+  pcTrackBtn.disabled = false;
+  if (res?.ok && res.tracked) {
+    pcBadge.textContent = "Tracked ✓";
+    pcBadge.className = "ap-badge running";
+    pcMessage.textContent = `Tracked: ${res.tracked.title}. Sorting by Most recent & collecting all comments…`;
+    if (res.tracked.pulseUrl) {
+      pcOpenPulseLink.href = res.tracked.pulseUrl;
+      pcOpenPulseLink.hidden = false;
+    }
+    await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START", maxExpansions: 60 });
+    await refreshPostCollector();
+    await refresh();
+  } else {
+    pcMessage.textContent = res?.error || "Failed to track post.";
+    pcMessage.className = "ap-msg err";
+  }
+});
+
+pcStartBtn.addEventListener("click", async () => {
+  pcMessage.textContent = "Sorting by Most recent & expanding all comments/replies…";
+  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START", maxExpansions: 60 });
+  await refreshPostCollector();
+});
+
+pcStopBtn.addEventListener("click", async () => {
+  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_STOP" });
+  await refreshPostCollector();
+});
+
+window.addEventListener("unload", () => {
+  if (pollTimer !== null) clearInterval(pollTimer);
+  if (pcPollTimer !== null) clearInterval(pcPollTimer);
+});
+
+void refreshPostCollector();
+void refresh().then(() => {
+  // Opportunistically fetch fresh missing-item counts when popup opens and server is configured.
+  if (serverUrl.value.trim() && ingestToken.value.trim()) {
+    void chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" }).then(() => refresh());
+  }
+});

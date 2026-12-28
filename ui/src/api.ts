@@ -49,27 +49,221 @@ export interface ProfileRecord {
   email: string;
   follower_count: number;
   connection_degree: string;
+  avatar_url?: string;
+  avatar_data?: string;
   detail_level: string;
   notes: string;
   first_seen_at: string;
   last_seen_at: string;
+  created?: string;
+  connected_at?: string;
+  is_connected?: boolean;
+  messages_count?: number;
+  last_message_at?: string;
+  posts_count?: number;
+  comments_count?: number;
+  notifications_count?: number;
+  engagements_count?: number;
+  last_engagement_at?: string;
+  latest_conversation_id?: string;
+}
+
+export interface ProfileExperienceRow {
+  id: string;
+  profile_id: string;
+  organization_id?: string;
+  title: string;
+  company_name: string;
+  company_slug?: string;
+  company_url?: string;
+  company_logo_data?: string;
+  employment_type?: string;
+  date_range?: string;
+  duration?: string;
+  location?: string;
+  description?: string;
+  skills?: string[];
+  is_current?: boolean;
+  sort_order?: number;
+}
+
+export interface OrganizationRow {
+  id: string;
+  natural_key?: string;
+  org_urn?: string;
+  slug?: string;
+  name: string;
+  industry?: string;
+  tagline?: string;
+  website?: string;
+  org_url?: string;
+  logo_url?: string;
+  logo_data?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
+  people_count: number;
+  current_people_count: number;
+  connections_count: number;
+}
+
+export interface OrganizationsSummary {
+  total: number;
+  with_people: number;
+  with_current: number;
+  with_connections: number;
+}
+
+export interface OrganizationPersonRow {
+  experience_id: string;
+  profile_id: string;
+  title: string;
+  employment_type?: string;
+  date_range?: string;
+  duration?: string;
+  location?: string;
+  description?: string;
+  skills?: string[];
+  is_current: boolean;
+  full_name: string;
+  public_id?: string;
+  profile_url?: string;
+  headline?: string;
+  profile_location?: string;
+  connection_degree?: string;
+  is_connected: boolean;
+  detail_level?: string;
+  avatar_data?: string;
+  messages_count?: number;
+  last_engagement_at?: string;
+  latest_conversation_id?: string;
+}
+
+export interface OrganizationDetail {
+  organization: OrganizationRow;
+  people: OrganizationPersonRow[];
+  posts: PostRecord[];
+  stats: {
+    unique_people: number;
+    current_roles: number;
+    past_roles: number;
+    connections: number;
+  };
+}
+
+export interface ProfilesSummary {
+  total: number;
+  full: number;
+  card: number;
+  ref: number;
+  with_messages: number;
+  with_engagement: number;
+  connected: number;
+}
+
+export interface ProfileSuggestion {
+  id: string;
+  public_id: string;
+  full_name: string;
+  headline: string;
+  current_company: string;
+  location: string;
+  detail_level: string;
+  connection_degree: string;
+  is_connected: boolean;
+  avatar_url?: string;
+  avatar_data?: string;
+  messages_count?: number;
+  last_engagement_at?: string;
 }
 
 export interface ConnectionRow {
   id: string;
   profile_id: string;
   public_id?: string;
+  member_urn?: string;
   connected_at: string;
+  connected_precision?: string;
   source: string;
   status: string;
   notes: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
   full_name: string;
   headline: string;
   current_company: string;
   current_title: string;
   location: string;
+  industry?: string;
   profile_url: string;
   email: string;
+  follower_count?: number;
+  connection_degree?: string;
+  detail_level?: string;
+  avatar_url?: string;
+  avatar_data?: string;
+  messages_count?: number;
+  last_message_at?: string;
+  posts_count?: number;
+  comments_count?: number;
+  notifications_count?: number;
+  engagements_count?: number;
+  last_engagement_at?: string;
+  latest_conversation_id?: string;
+}
+
+export interface ConnectionsSummary {
+  total: number;
+  full: number;
+  card: number;
+  ref: number;
+  with_messages: number;
+  with_engagement: number;
+  with_email: number;
+  from_extension: number;
+  from_csv: number;
+}
+
+export interface FollowRow {
+  id: string;
+  profile_id: string;
+  direction: "follower" | "following";
+  is_mutual: boolean;
+  source: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  public_id?: string;
+  member_urn?: string;
+  full_name: string;
+  headline: string;
+  current_company: string;
+  current_title: string;
+  location: string;
+  industry?: string;
+  profile_url: string;
+  email: string;
+  follower_count?: number;
+  connection_degree?: string;
+  is_connected?: boolean;
+  detail_level?: string;
+  avatar_url?: string;
+  avatar_data?: string;
+  messages_count?: number;
+  last_message_at?: string;
+  engagements_count?: number;
+  last_engagement_at?: string;
+  latest_conversation_id?: string;
+}
+
+export interface FollowsSummary {
+  total: number;
+  connected: number;
+  not_connected: number;
+  mutual: number;
+  full: number;
+  card: number;
+  ref: number;
+  with_messages: number;
+  with_engagement: number;
 }
 
 export interface PostRecord {
@@ -77,39 +271,163 @@ export interface PostRecord {
   post_urn: string;
   author_profile_id: string;
   author_name: string;
+  author_headline?: string;
+  author_avatar_data?: string;
+  author_profile_url?: string;
+  author_public_id?: string;
   text: string;
   url: string;
   published_at: string;
   reactions_count: number;
   comments_count: number;
   reposts_count: number;
+  impressions_count?: number;
   is_sponsored: boolean;
+  is_mine?: boolean;
+  analytics_updated_at?: string;
   source: string;
   last_seen_at: string;
+}
+
+export interface MyPostRow extends PostRecord {
+  captured_comments: number;
+  missing_comments: number;
+  engagements_count: number;
+  engagement_rate: number;
+  is_tracked: boolean;
+  tracked_id: string;
+}
+
+export interface MyPostsSummary {
+  total_posts: number;
+  total_impressions: number;
+  total_reactions: number;
+  total_comments: number;
+  total_reposts: number;
+  total_engagements: number;
+  total_captured_comments: number;
+  posts_missing_comments: number;
+  last_analytics_at: string;
+}
+
+export interface MyPostsResponse {
+  items: MyPostRow[];
+  total: number;
+  creator_posts_url: string;
+  summary: MyPostsSummary;
 }
 
 export interface CommentRecord {
   id: string;
   post_id: string;
+  parent_comment_id?: string;
+  author_profile_id?: string;
   author_name: string;
+  author_headline?: string;
+  author_avatar_data?: string;
+  author_profile_url?: string;
   text: string;
   published_at: string;
+  reactions_count?: number;
+}
+
+export interface ThreadedComment extends CommentRecord {
+  author_public_id?: string;
+  author_connection_degree?: string;
+  author_detail_level?: string;
+  author_company?: string;
+  author_title?: string;
+  author_location?: string;
+  is_post_author?: boolean;
+  replies?: ThreadedComment[];
+}
+
+export interface TrackedPostRow {
+  id: string;
+  post_id: string;
+  post_urn: string;
+  url: string;
+  title: string;
+  notes: string;
+  is_sponsored: boolean;
+  priority_enrich: boolean;
+  status: string;
+  author_name?: string;
+  author_profile_id?: string;
+  author_avatar_data?: string;
+  author_headline?: string;
+  author_profile_url?: string;
+  post_text?: string;
+  reactions_count?: number;
+  comments_count?: number;
+  reposts_count?: number;
+  published_at?: string;
+  captured_comments: number;
+  unique_commenters: number;
+  enriched_commenters: number;
+  created?: string;
+  updated?: string;
+}
+
+export interface AudienceMember {
+  profile_id: string;
+  profile: Partial<ProfileRecord>;
+  comments: CommentRecord[];
+  comment_count: number;
+  total_reactions: number;
+  latest_at: string;
+}
+
+export interface TrackedPostDetail {
+  tracked_post: TrackedPostRow | null;
+  post: PostRecord;
+  audience: AudienceMember[];
+  threads?: ThreadedComment[];
+  stats: {
+    captured_comments: number;
+    unique_commenters: number;
+    enriched_commenters: number;
+    to_enrich: number;
+  };
+}
+
+export interface ConversationParticipant {
+  id?: string;
+  full_name: string;
+  headline?: string;
+  avatar_data?: string;
+  profile_url?: string;
+  is_me?: boolean;
 }
 
 export interface ConversationRecord {
   id: string;
   conversation_urn: string;
   title: string;
+  display_title?: string;
+  chat_type?: "dm" | "group";
   participant_names: string;
+  participants?: ConversationParticipant[];
+  avatar_data?: string;
+  counterparty_profile_id?: string;
+  counterparty_headline?: string;
+  counterparty_profile_url?: string;
+  linkedin_url?: string;
   last_message_at: string;
   last_message_preview: string;
+  last_sender_name?: string;
+  last_message_is_from_me?: boolean;
   message_count: number;
+  notes?: string;
 }
 
 export interface MessageRecord {
   id: string;
   conversation_id: string;
+  sender_profile_id?: string;
   sender_name: string;
+  sender_avatar_data?: string;
+  sender_headline?: string;
   body: string;
   sent_at: string;
   is_from_me: boolean;
@@ -119,10 +437,19 @@ export interface MessageRecord {
 export interface NotificationRecord {
   id: string;
   kind: string;
+  actor_profile_id?: string;
   actor_name: string;
+  actor_public_id?: string;
+  actor_profile_url?: string;
+  actor_headline?: string;
+  actor_avatar_url?: string;
+  actor_avatar_data?: string;
   text: string;
   target_url: string;
+  target_post_id?: string;
+  target_tracked_id?: string;
   occurred_at: string;
+  last_seen_at?: string;
   is_read: boolean;
 }
 

@@ -32,7 +32,12 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 		{http.MethodPost, "/api/pulse/import-csv"},
 		{http.MethodGet, "/api/pulse/portable-backup"},
 		{http.MethodGet, "/api/ingest/ping"},
+		{http.MethodGet, "/api/ingest/enrichment-queue"},
+		{http.MethodGet, "/api/ingest/avatar-queue"},
+		{http.MethodGet, "/api/ingest/sync-requests"},
 		{http.MethodPost, "/api/ingest/batch"},
+		{http.MethodPost, "/api/ingest/track-post"},
+		{http.MethodPost, "/api/ingest/avatars"},
 		{http.MethodGet, "/favicon.ico"},
 		{http.MethodGet, "/apple-touch-icon.png"},
 		{http.MethodGet, "/icon-192.png"},
@@ -48,6 +53,12 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 
 	// Generic PocketBase REST collection routes and admin routes MUST stay blocked.
 	blocked := [][2]string{
+		{http.MethodPost, "/api/ingest/enrichment-queue"},
+		{http.MethodDelete, "/api/ingest/enrichment-queue"},
+		{http.MethodPost, "/api/ingest/avatar-queue"},
+		{http.MethodPost, "/api/ingest/sync-requests"},
+		{http.MethodGet, "/api/ingest/avatars"},
+		{http.MethodGet, "/api/ingest/track-post"},
 		{http.MethodGet, "/api/collections/profiles/records"},
 		{http.MethodGet, "/api/collections/ingest_tokens/records"},
 		{http.MethodPost, "/api/collections/ingest_tokens/records"},

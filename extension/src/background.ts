@@ -4,9 +4,27 @@
 // and popup state API.
 
 import { classifySurface, type CapturedVoyagerItem, type PulsePageDiag } from "./filter";
+import {
+  defaultAutopilotConfig,
+  defaultAutopilotState,
+  filterUnattempted,
+  isBlockedLinkedInURL,
+  isRateLimitHTTPStatus,
+  isSafeEnrichmentURL,
+  pruneAttempted,
+  sanitizeAutopilotConfig,
+  selectedKindsList,
+  type AttemptedMap,
+  type AutopilotConfig,
+  type AutopilotState,
+  type EnrichmentItem,
+  type EnrichmentKind,
+} from "./autopilot";
 import type {
+  StructuredComment,
   StructuredConnection,
   StructuredConversation,
+  StructuredFollow,
   StructuredMessage,
   StructuredNotification,
   StructuredOrganization,
@@ -42,22 +60,245 @@ export interface PulseDiagnostics {
   pagesBySurface: Record<string, PulsePageDiag>;
 }
 
+export interface LastTrackedPost {
+  id: string;
+  post_id: string;
+  url: string;
+  title: string;
+  pulseUrl: string;
+  trackedAt: string;
+  error?: string;
+}
+
 const STORAGE_CONFIG = "pulse_config";
 const STORAGE_QUEUE = "pulse_queue";
 const STORAGE_SEEN = "pulse_seen_hashes";
 const STORAGE_STATS = "pulse_stats";
 const STORAGE_DIAG = "pulse_diag";
+const STORAGE_AUTOPILOT_CFG = "pulse_autopilot_config";
+const STORAGE_AUTOPILOT_STATE = "pulse_autopilot_state";
+const STORAGE_AUTOPILOT_ATTEMPTED = "pulse_autopilot_attempted";
+const STORAGE_LAST_TRACKED = "pulse_last_tracked_post";
 
 const MAX_QUEUE_ITEMS = 180;
 const MAX_SEEN_HASHES = 600;
 const BATCH_SIZE = 12;
 const MAX_BATCH_BYTES = 3_200_000; // stay well below server 5 MiB limit
 const FLUSH_ALARM = "pulse_periodic_flush";
+const AUTOPILOT_STEP_ALARM = "pulse_autopilot_step";
+const CONTEXT_MENU_TRACK_POST = "pulse_track_post";
 
 let flushing = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let enqueueChain: Promise<void> = Promise.resolve();
 let diagChain: Promise<void> = Promise.resolve();
+let autopilotStateChain: Promise<unknown> = Promise.resolve();
+let autopilotStepPromise: Promise<void> | null = null;
+let autopilotCancelEpoch = 0;
+const avatarDataCache = new Map<string, string>();
+const MAX_AVATAR_CACHE = 400;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function fetchAndShrinkAvatarDetailed(rawUrl: string): Promise<{ dataUri: string; expired: boolean }> {
+  const url = (rawUrl || "").trim();
+  if (!url.startsWith("https://media.licdn.com/dms/image/")) return { dataUri: "", expired: false };
+  const cached = avatarDataCache.get(url);
+  if (cached !== undefined) return { dataUri: cached, expired: false };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const resp = await fetch(url, { signal: controller.signal, credentials: "omit" });
+    if (resp.status === 403 || resp.status === 404 || resp.status === 410) {
+      avatarDataCache.set(url, "");
+      return { dataUri: "", expired: true };
+    }
+    if (!resp.ok) {
+      return { dataUri: "", expired: false };
+    }
+    const blob = await resp.blob();
+    if (!blob.size || blob.size > 4_000_000) {
+      avatarDataCache.set(url, "");
+      return { dataUri: "", expired: false };
+    }
+    let outBlob: Blob = blob;
+    let mime = blob.type || "image/jpeg";
+    if (typeof createImageBitmap === "function" && typeof OffscreenCanvas !== "undefined") {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const size = 96;
+        const canvas = new OffscreenCanvas(size, size);
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const side = Math.min(bitmap.width, bitmap.height);
+          const sx = Math.floor((bitmap.width - side) / 2);
+          const sy = Math.floor((bitmap.height - side) / 2);
+          ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+          try {
+            outBlob = await canvas.convertToBlob({ type: "image/webp", quality: 0.78 });
+            mime = "image/webp";
+          } catch {
+            outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 });
+            mime = "image/jpeg";
+          }
+        }
+      } finally {
+        bitmap.close();
+      }
+    }
+    if (mime !== "image/webp" && mime !== "image/jpeg" && mime !== "image/png") {
+      avatarDataCache.set(url, "");
+      return { dataUri: "", expired: false };
+    }
+    const buf = new Uint8Array(await outBlob.arrayBuffer());
+    if (buf.length < 24 || buf.length > 34_000) {
+      avatarDataCache.set(url, "");
+      return { dataUri: "", expired: false };
+    }
+    const dataUri = `data:${mime};base64,${bytesToBase64(buf)}`;
+    if (avatarDataCache.size >= MAX_AVATAR_CACHE) {
+      const oldest = avatarDataCache.keys().next().value;
+      if (oldest) avatarDataCache.delete(oldest);
+    }
+    avatarDataCache.set(url, dataUri);
+    return { dataUri, expired: false };
+  } catch {
+    return { dataUri: "", expired: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAndShrinkAvatar(rawUrl: string): Promise<string> {
+  const res = await fetchAndShrinkAvatarDetailed(rawUrl);
+  return res.dataUri;
+}
+
+async function hydrateOrganizationLogos(orgs: StructuredOrganization[]): Promise<void> {
+  const targets = orgs.filter((o) => o.logo_url && !o.logo_data).slice(0, 40);
+  if (targets.length === 0) return;
+  const concurrency = 6;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < targets.length) {
+      const cur = targets[idx++];
+      if (!cur.logo_url) continue;
+      const dataUri = await fetchAndShrinkAvatar(cur.logo_url);
+      if (dataUri) {
+        cur.logo_data = dataUri;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+}
+
+async function hydrateProfileAvatars(profiles: StructuredProfile[]): Promise<void> {
+  const targets = profiles.filter((p) => p.avatar_url && !p.avatar_data).slice(0, 50);
+  if (targets.length === 0) return;
+  const concurrency = 6;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < targets.length) {
+      const cur = targets[idx++];
+      if (!cur.avatar_url) continue;
+      const dataUri = await fetchAndShrinkAvatar(cur.avatar_url);
+      if (dataUri) {
+        cur.avatar_data = dataUri;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+}
+
+async function backfillAvatarsFromServer(maxRounds = 4): Promise<{
+  ok: boolean;
+  updated: number;
+  cleared: number;
+  remaining: number;
+  error?: string;
+}> {
+  const cfg = await getConfig();
+  if (!cfg.serverUrl || !cfg.ingestToken) {
+    return { ok: false, updated: 0, cleared: 0, remaining: 0, error: "Configure Server URL and Ingest Token first." };
+  }
+  let totalUpdated = 0;
+  let totalCleared = 0;
+  let remaining = 0;
+
+  for (let round = 0; round < maxRounds; round++) {
+    const qResp = await fetch(`${cfg.serverUrl}/api/ingest/avatar-queue?limit=50`, {
+      method: "GET",
+      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+    });
+    if (!qResp.ok) {
+      return {
+        ok: false,
+        updated: totalUpdated,
+        cleared: totalCleared,
+        remaining,
+        error: `Avatar queue returned HTTP ${qResp.status}`,
+      };
+    }
+    const qData = (await qResp.json()) as {
+      items?: Array<{ profile_id?: string; org_id?: string; avatar_url: string }>;
+      total_pending?: number;
+    };
+    const items = Array.isArray(qData.items) ? qData.items : [];
+    remaining = Number(qData.total_pending || 0);
+    if (items.length === 0) break;
+
+    const payloadItems: Array<{ profile_id?: string; org_id?: string; avatar_data?: string; expired?: boolean }> = [];
+    let idx = 0;
+    const worker = async () => {
+      while (idx < items.length) {
+        const it = items[idx++];
+        const idFields = it.org_id ? { org_id: it.org_id } : { profile_id: it.profile_id };
+        const res = await fetchAndShrinkAvatarDetailed(it.avatar_url);
+        if (res.dataUri) {
+          payloadItems.push({ ...idFields, avatar_data: res.dataUri });
+        } else if (res.expired) {
+          payloadItems.push({ ...idFields, expired: true });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, items.length) }, () => worker()));
+
+    if (payloadItems.length === 0) break;
+
+    const pResp = await fetch(`${cfg.serverUrl}/api/ingest/avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pulse-Ingest-Token": cfg.ingestToken,
+      },
+      body: JSON.stringify({ items: payloadItems }),
+    });
+    if (!pResp.ok) {
+      return {
+        ok: false,
+        updated: totalUpdated,
+        cleared: totalCleared,
+        remaining,
+        error: `Avatar upload returned HTTP ${pResp.status}`,
+      };
+    }
+    const pData = (await pResp.json()) as { updated?: number; cleared?: number };
+    totalUpdated += Number(pData.updated || 0);
+    totalCleared += Number(pData.cleared || 0);
+    remaining = Math.max(0, remaining - payloadItems.length);
+    if (remaining === 0) break;
+  }
+
+  return { ok: true, updated: totalUpdated, cleared: totalCleared, remaining };
+}
 
 function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -117,6 +358,12 @@ async function setConfig(partial: Partial<PulseConfig>): Promise<PulseConfig> {
   next.serverUrl = normalizeServerOrigin(next.serverUrl);
   next.ingestToken = next.ingestToken.trim();
   await chrome.storage.local.set({ [STORAGE_CONFIG]: next });
+  if (!next.enabled) {
+    const apState = await getAutopilotState();
+    if (apState.status === "running") {
+      await stopAutopilot();
+    }
+  }
   return next;
 }
 
@@ -261,7 +508,9 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
     const organizations: StructuredOrganization[] = [];
     const profiles: StructuredProfile[] = [];
     const connections: StructuredConnection[] = [];
+    const follows: StructuredFollow[] = [];
     const posts: StructuredPost[] = [];
+    const comments: StructuredComment[] = [];
     const notifications: StructuredNotification[] = [];
     const conversations: StructuredConversation[] = [];
     const messages: StructuredMessage[] = [];
@@ -271,7 +520,9 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
         organizations.push(...item.structured.organizations);
         profiles.push(...item.structured.profiles);
         connections.push(...item.structured.connections);
+        if (item.structured.follows) follows.push(...item.structured.follows);
         posts.push(...item.structured.posts);
+        if (item.structured.comments) comments.push(...item.structured.comments);
         notifications.push(...item.structured.notifications);
         if (item.structured.conversations) conversations.push(...item.structured.conversations);
         if (item.structured.messages) messages.push(...item.structured.messages);
@@ -293,7 +544,9 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
       organizations.length +
         profiles.length +
         connections.length +
+        follows.length +
         posts.length +
+        comments.length +
         notifications.length +
         conversations.length +
         messages.length >
@@ -303,6 +556,13 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
       const rest = queue.slice(batch.length);
       await saveQueue(rest);
       return { ok: true, upserted: 0, remaining: rest.length };
+    }
+
+    if (profiles.length > 0) {
+      await hydrateProfileAvatars(profiles);
+    }
+    if (organizations.length > 0) {
+      await hydrateOrganizationLogos(organizations);
     }
 
     const controller = new AbortController();
@@ -318,7 +578,9 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
       if (organizations.length > 0) reqBody.organizations = organizations;
       if (profiles.length > 0) reqBody.profiles = profiles;
       if (connections.length > 0) reqBody.connections = connections;
+      if (follows.length > 0) reqBody.follows = follows;
       if (posts.length > 0) reqBody.posts = posts;
+      if (comments.length > 0) reqBody.comments = comments;
       if (notifications.length > 0) reqBody.notifications = notifications;
       if (conversations.length > 0) reqBody.conversations = conversations;
       if (messages.length > 0) reqBody.messages = messages;
@@ -395,6 +657,31 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
   }
 }
 
+async function flushAllQueued(
+  manual: boolean,
+  maxBatches = manual ? 30 : 4,
+): Promise<{ ok: boolean; upserted: number; remaining: number; batches: number; error?: string }> {
+  let totalUpserted = 0;
+  let batches = 0;
+  let remaining = (await getQueue()).length;
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await flushQueue(manual);
+    totalUpserted += res.upserted;
+    remaining = res.remaining;
+    if (!res.ok) {
+      return { ok: false, upserted: totalUpserted, remaining, batches, error: res.error };
+    }
+    batches += 1;
+    if (remaining === 0) {
+      break;
+    }
+  }
+  // Opportunistically hydrate any pending media.licdn.com avatar URLs stored in SQLite
+  // automatically (both on manual Sync now and periodic background flushes).
+  void backfillAvatarsFromServer(manual ? 4 : 2).catch(() => {});
+  return { ok: true, upserted: totalUpserted, remaining, batches };
+}
+
 async function pingServer(): Promise<{ ok: boolean; label?: string; error?: string }> {
   const cfg = await getConfig();
   if (!cfg.serverUrl || !cfg.ingestToken) {
@@ -420,20 +707,847 @@ async function pingServer(): Promise<{ ok: boolean; label?: string; error?: stri
   }
 }
 
+// --- Opt-in Autopilot (ON/OFF in current tab, DOM-ready speed, circuit breaker) ---
+
+async function getAutopilotConfig(): Promise<AutopilotConfig> {
+  const res = await chrome.storage.local.get(STORAGE_AUTOPILOT_CFG);
+  const base = defaultAutopilotConfig();
+  return sanitizeAutopilotConfig((res[STORAGE_AUTOPILOT_CFG] || {}) as Partial<AutopilotConfig>, base);
+}
+
+async function setAutopilotConfig(partial: Partial<AutopilotConfig>): Promise<AutopilotConfig> {
+  const cur = await getAutopilotConfig();
+  const next = sanitizeAutopilotConfig(partial, cur);
+  await chrome.storage.local.set({ [STORAGE_AUTOPILOT_CFG]: next });
+  return next;
+}
+
+async function getAutopilotState(): Promise<AutopilotState> {
+  const res = await chrome.storage.local.get(STORAGE_AUTOPILOT_STATE);
+  const today = todayKey();
+  const raw = (res[STORAGE_AUTOPILOT_STATE] || {}) as Partial<AutopilotState> & { status?: string };
+  const s: AutopilotState = {
+    ...defaultAutopilotState(today),
+    ...raw,
+    status: raw.status === "running" || raw.status === "blocked" ? raw.status : "idle",
+  };
+  if (!s.serverCounts) {
+    s.serverCounts = { profiles: 0, conversations: 0, posts: 0, organizations: 0, follows: 0 };
+  } else if (typeof s.serverCounts.follows !== "number") {
+    s.serverCounts.follows = 0;
+  }
+  if (s.dayKey !== today) {
+    s.dayKey = today;
+    s.visitedToday = 0;
+  }
+  return s;
+}
+
+async function saveAutopilotState(state: AutopilotState): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_AUTOPILOT_STATE]: state });
+}
+
+function mutateAutopilotState(mutator: (state: AutopilotState) => void): Promise<AutopilotState> {
+  const next = autopilotStateChain.then(async () => {
+    const state = await getAutopilotState();
+    mutator(state);
+    await saveAutopilotState(state);
+    return state;
+  });
+  autopilotStateChain = next.catch(() => {});
+  return next;
+}
+
+async function getAttemptedMap(): Promise<AttemptedMap> {
+  const res = await chrome.storage.local.get(STORAGE_AUTOPILOT_ATTEMPTED);
+  return pruneAttempted((res[STORAGE_AUTOPILOT_ATTEMPTED] || {}) as AttemptedMap, Date.now());
+}
+
+async function markItemAttempted(item: EnrichmentItem): Promise<void> {
+  const map = await getAttemptedMap();
+  const now = Date.now();
+  map[item.key] = now;
+  map[item.url] = now;
+  await chrome.storage.local.set({ [STORAGE_AUTOPILOT_ATTEMPTED]: map });
+}
+
+async function clearAttemptedHistory(): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_AUTOPILOT_ATTEMPTED]: {} });
+}
+
+async function closeAutopilotTab(tabId: number | null): Promise<void> {
+  if (tabId === null) return;
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch {
+    // Tab may already be closed.
+  }
+}
+
+async function fetchEnrichmentQueue(
+  kinds: EnrichmentKind[],
+  limit: number,
+  includeMissingAvatars = false,
+): Promise<{
+  ok: boolean;
+  items: EnrichmentItem[];
+  counts: Record<EnrichmentKind, number>;
+  error?: string;
+}> {
+  const emptyCounts: Record<EnrichmentKind, number> = {
+    profiles: 0,
+    conversations: 0,
+    posts: 0,
+    organizations: 0,
+    follows: 0,
+  };
+  const cfg = await getConfig();
+  if (!cfg.serverUrl || !cfg.ingestToken) {
+    return { ok: false, items: [], counts: emptyCounts, error: "Configure Pulse Server URL and Ingest Token first." };
+  }
+  if (kinds.length === 0) {
+    return { ok: true, items: [], counts: emptyCounts };
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const qs = new URLSearchParams({
+      kinds: kinds.join(","),
+      limit: String(Math.min(100, Math.max(1, limit))),
+    });
+    if (includeMissingAvatars) {
+      qs.set("include_missing_avatars", "1");
+    }
+    const resp = await fetch(`${cfg.serverUrl}/api/ingest/enrichment-queue?${qs.toString()}`, {
+      method: "GET",
+      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      signal: controller.signal,
+    });
+    if (resp.status === 401) {
+      return { ok: false, items: [], counts: emptyCounts, error: "Ingest token rejected (HTTP 401)." };
+    }
+    if (!resp.ok) {
+      return { ok: false, items: [], counts: emptyCounts, error: `Server returned HTTP ${resp.status}.` };
+    }
+    const data = (await resp.json()) as {
+      items?: EnrichmentItem[];
+      counts?: Partial<Record<EnrichmentKind, number>>;
+    };
+    const counts: Record<EnrichmentKind, number> = {
+      profiles: Number(data.counts?.profiles || 0),
+      conversations: Number(data.counts?.conversations || 0),
+      posts: Number(data.counts?.posts || 0),
+      organizations: Number(data.counts?.organizations || 0),
+      follows: Number(data.counts?.follows || 0),
+    };
+    return {
+      ok: true,
+      items: Array.isArray(data.items) ? data.items : [],
+      counts,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      items: [],
+      counts: emptyCounts,
+      error: err instanceof Error ? err.message : "Failed to fetch enrichment queue",
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function tripAutopilotCircuitBreaker(reason: string): Promise<AutopilotState> {
+  autopilotCancelEpoch += 1;
+  await chrome.alarms.clear(AUTOPILOT_STEP_ALARM);
+  let tabIdToClose: number | null = null;
+  const state = await mutateAutopilotState((s) => {
+    tabIdToClose = s.tabOwnedByAutopilot ? s.tabId : null;
+    s.status = "blocked";
+    s.tabId = null;
+    s.tabOwnedByAutopilot = false;
+    s.currentItem = null;
+    s.blockedReason = reason;
+    s.lastMessage = reason;
+    s.lastActionAt = new Date().toISOString();
+  });
+  await closeAutopilotTab(tabIdToClose);
+  return state;
+}
+
+async function finishAutopilot(message: string): Promise<AutopilotState> {
+  autopilotCancelEpoch += 1;
+  await chrome.alarms.clear(AUTOPILOT_STEP_ALARM);
+  let tabIdToClose: number | null = null;
+  const state = await mutateAutopilotState((s) => {
+    tabIdToClose = s.tabOwnedByAutopilot ? s.tabId : null;
+    s.status = "idle";
+    s.tabId = null;
+    s.tabOwnedByAutopilot = false;
+    s.currentItem = null;
+    s.queue = [];
+    s.lastMessage = message;
+    s.lastActionAt = new Date().toISOString();
+  });
+  await closeAutopilotTab(tabIdToClose);
+  return state;
+}
+
+async function sleepCancelable(ms: number, epoch: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (autopilotCancelEpoch !== epoch) return false;
+    const chunk = Math.min(500, deadline - Date.now());
+    await new Promise((r) => setTimeout(r, chunk));
+  }
+  return autopilotCancelEpoch === epoch;
+}
+
+function waitForTabComplete(
+  tabId: number,
+  timeoutMs: number,
+  epoch: number,
+): Promise<{ ok: boolean; blockedReason?: string; closed?: boolean; canceled?: boolean }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result: { ok: boolean; blockedReason?: string; closed?: boolean; canceled?: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(cancelPoll);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      resolve(result);
+    };
+
+    const onUpdated = (id: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => {
+      if (id !== tabId) return;
+      const urlToCheck = changeInfo.url || tab.url || "";
+      const blocked = isBlockedLinkedInURL(urlToCheck);
+      if (blocked) {
+        done({ ok: false, blockedReason: blocked });
+        return;
+      }
+      if (changeInfo.status === "complete") {
+        done({ ok: true });
+      }
+    };
+
+    const onRemoved = (id: number) => {
+      if (id !== tabId) return;
+      done({ ok: false, closed: true });
+    };
+
+    const cancelPoll = setInterval(() => {
+      if (autopilotCancelEpoch !== epoch) {
+        done({ ok: false, canceled: true });
+      }
+    }, 400);
+
+    const timer = setTimeout(() => {
+      done({ ok: true });
+    }, timeoutMs);
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+  });
+}
+
+async function scheduleAutopilotRetryAlarm(delayMs: number, message: string): Promise<void> {
+  let scheduledAt = 0;
+  await mutateAutopilotState((s) => {
+    if (s.status !== "running") return;
+    scheduledAt = Date.now() + Math.max(30_000, delayMs);
+    s.lastMessage = message;
+    s.lastActionAt = new Date().toISOString();
+  });
+  if (scheduledAt > 0) {
+    await chrome.alarms.create(AUTOPILOT_STEP_ALARM, { when: scheduledAt });
+  }
+}
+
+function triggerAutopilotStep(): Promise<void> {
+  if (autopilotStepPromise) return autopilotStepPromise;
+  const p = runAutopilotStep().finally(() => {
+    if (autopilotStepPromise === p) {
+      autopilotStepPromise = null;
+    }
+  });
+  autopilotStepPromise = p;
+  return p;
+}
+
+async function runAutopilotStep(): Promise<void> {
+  const myEpoch = autopilotCancelEpoch;
+  try {
+    // Loop continuously page-after-page at full Chrome speed (DOM-ready + brief settle, no throttle).
+    while (autopilotCancelEpoch === myEpoch) {
+      const [cfg, apCfg, state] = await Promise.all([getConfig(), getAutopilotConfig(), getAutopilotState()]);
+      if (state.status !== "running") return;
+
+      if (!cfg.enabled || !cfg.serverUrl || !cfg.ingestToken) {
+        await finishAutopilot("Stopped: capture paused or server not configured.");
+        return;
+      }
+
+      // Refill queue from server if local queue is empty.
+      let currentQueueLen = state.queue.length;
+      if (currentQueueLen === 0) {
+        const kinds = selectedKindsList(apCfg);
+        if (kinds.length === 0) {
+          await finishAutopilot("Stopped: no categories selected.");
+          return;
+        }
+        const fetched = await fetchEnrichmentQueue(kinds, 100, apCfg.includeMissingAvatars);
+        if (autopilotCancelEpoch !== myEpoch) return;
+        if (!fetched.ok) {
+          await scheduleAutopilotRetryAlarm(30_000, `Queue fetch error: ${fetched.error || "retrying"}`);
+          return;
+        }
+        const attempted = await getAttemptedMap();
+        const freshItems = filterUnattempted(fetched.items, attempted, Date.now());
+        const updated = await mutateAutopilotState((s) => {
+          s.serverCounts = fetched.counts;
+          if (s.status === "running") {
+            s.queue = freshItems;
+          }
+        });
+        if (updated.status !== "running" || autopilotCancelEpoch !== myEpoch) return;
+        currentQueueLen = updated.queue.length;
+        if (currentQueueLen === 0) {
+          await finishAutopilot("Done! All missing items for selected categories have been visited.");
+          return;
+        }
+      }
+
+      let nextItem: EnrichmentItem | undefined;
+      let tabId: number | null = null;
+      await mutateAutopilotState((s) => {
+        if (s.status !== "running") return;
+        nextItem = s.queue.shift();
+        tabId = s.tabId;
+        if (nextItem && isSafeEnrichmentURL(nextItem.url)) {
+          s.currentItem = nextItem;
+          s.lastMessage = `Visiting ${nextItem.kind}: ${nextItem.url.replace("https://www.linkedin.com", "")}`;
+          s.lastActionAt = new Date().toISOString();
+        }
+      });
+      if (!nextItem || autopilotCancelEpoch !== myEpoch) return;
+
+      if (!isSafeEnrichmentURL(nextItem.url)) {
+        continue;
+      }
+
+      await markItemAttempted(nextItem);
+
+      // Verify existing autopilot tab is still open; if missing, attach to current active
+      // LinkedIn tab or open a dedicated tab (never steals focus once attached).
+      if (tabId !== null) {
+        try {
+          await chrome.tabs.get(tabId);
+        } catch {
+          tabId = null;
+        }
+      }
+
+      if (tabId === null) {
+        const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        const curTab = activeTabs[0];
+        if (curTab?.id !== undefined && typeof curTab.url === "string" && /^https:\/\/([^/]+\.)?linkedin\.com\//i.test(curTab.url)) {
+          tabId = curTab.id;
+          await mutateAutopilotState((s) => {
+            s.tabId = tabId;
+            s.tabOwnedByAutopilot = false;
+          });
+        } else {
+          const created = await chrome.tabs.create({ url: "about:blank", active: true });
+          if (created.id === undefined) {
+            await finishAutopilot("Stopped: failed to open tab.");
+            return;
+          }
+          tabId = created.id;
+          await mutateAutopilotState((s) => {
+            s.tabId = tabId;
+            s.tabOwnedByAutopilot = true;
+          });
+          if (autopilotCancelEpoch !== myEpoch) {
+            await closeAutopilotTab(tabId);
+            return;
+          }
+        }
+      }
+
+      // Register load listener BEFORE calling tabs.update so fast/cached loads or instant redirects are never missed.
+      // Omit `active` so the tab stays visible if the user is watching it, and stays in background if they switched tabs.
+      const loadPromise = waitForTabComplete(tabId, 25_000, myEpoch);
+      await chrome.tabs.update(tabId, { url: nextItem.url });
+      const loadRes = await loadPromise;
+      if (loadRes.canceled || autopilotCancelEpoch !== myEpoch) {
+        return;
+      }
+      if (loadRes.blockedReason) {
+        await tripAutopilotCircuitBreaker(loadRes.blockedReason);
+        return;
+      }
+      if (loadRes.closed) {
+        await finishAutopilot("Stopped: Autopilot tab was closed.");
+        return;
+      }
+
+      // Verify current URL after navigation settled (catches client-side redirects).
+      try {
+        const currentTab = await chrome.tabs.get(tabId);
+        const blocked = isBlockedLinkedInURL(currentTab.url || "");
+        if (blocked) {
+          await tripAutopilotCircuitBreaker(blocked);
+          return;
+        }
+      } catch {
+        await finishAutopilot("Stopped: Autopilot tab was closed.");
+        return;
+      }
+
+      // Brief settle for LinkedIn DOM/Flight capture before moving to the next page.
+      const stillRunning = await sleepCancelable(apCfg.settleMs, myEpoch);
+      if (!stillRunning) return;
+
+      // For paginated Followers / Following lists, auto-scroll to extract ALL entries.
+      if (/\/mynetwork\/network-manager\/people-follow\/(?:followers|following)/i.test(nextItem.url)) {
+        const listKind = nextItem.url.toLowerCase().includes("/followers") ? "followers" : "following";
+        await mutateAutopilotState((s) => {
+          if (s.status === "running") {
+            s.lastMessage = `Scrolling ${listKind} list to capture all people…`;
+            s.lastActionAt = new Date().toISOString();
+          }
+        });
+        try {
+          await chrome.tabs.sendMessage(tabId, { type: "PULSE_AUTOPILOT_SCROLL_LIST", maxScrolls: 150 });
+        } catch {
+          // Tab closed or navigated away; final check below handles it.
+        }
+        if (autopilotCancelEpoch !== myEpoch) return;
+      } else if (/\/(?:posts|feed\/update)\//i.test(nextItem.url)) {
+        // For LinkedIn post pages, automatically switch to Most recent, scroll down,
+        // expand inline "... more" text, and click "See reply" / "Load more comments".
+        await mutateAutopilotState((s) => {
+          if (s.status === "running") {
+            s.lastMessage = "Sorting by Most recent & collecting all comments/replies…";
+            s.lastActionAt = new Date().toISOString();
+          }
+        });
+        try {
+          await chrome.tabs.sendMessage(tabId, { type: "PULSE_AUTOPILOT_COLLECT_POST", maxExpansions: 60 });
+        } catch {
+          // Tab closed or navigated away; final check below handles it.
+        }
+        if (autopilotCancelEpoch !== myEpoch) return;
+      } else if (/\/in\/[^/?#]+/i.test(nextItem.url)) {
+        const isDetailsExp = /\/details\/experience(?:\/|$)/i.test(nextItem.url);
+        // For LinkedIn profile & /details/experience/ pages, scroll and expand "... more"
+        // so full descriptions, every experience role, and company logos are captured.
+        await mutateAutopilotState((s) => {
+          if (s.status === "running") {
+            s.lastMessage = isDetailsExp
+              ? "Pulling full Experience history & company logos…"
+              : "Expanding About & Experience sections…";
+            s.lastActionAt = new Date().toISOString();
+          }
+        });
+        try {
+          await chrome.tabs.sendMessage(tabId, { type: "PULSE_AUTOPILOT_EXPAND_PROFILE" });
+        } catch {
+          // Best-effort; continue smoothly.
+        }
+        if (autopilotCancelEpoch !== myEpoch) return;
+      }
+
+      // Final URL check after settle before counting the visit.
+      let finalTabUrl = nextItem.url;
+      try {
+        const postTab = await chrome.tabs.get(tabId);
+        finalTabUrl = postTab.url || nextItem.url;
+        const blocked = isBlockedLinkedInURL(finalTabUrl);
+        if (blocked) {
+          await tripAutopilotCircuitBreaker(blocked);
+          return;
+        }
+      } catch {
+        await finishAutopilot("Stopped: Autopilot tab was closed.");
+        return;
+      }
+
+      const visitedShortPath = nextItem.url.replace("https://www.linkedin.com", "");
+      const was404 = /\/404(?:\/|$)/i.test(finalTabUrl);
+
+      // Flush captured entities promptly to Drop without blocking navigation.
+      void flushAllQueued(false, 4);
+
+      const latest = await mutateAutopilotState((s) => {
+        if (s.status !== "running") return;
+        s.visitedToday += 1;
+        s.currentItem = null;
+        s.lastVisitedPath = was404 ? `404: ${visitedShortPath}` : visitedShortPath;
+        s.lastActionAt = new Date().toISOString();
+      });
+      if (latest.status !== "running" || autopilotCancelEpoch !== myEpoch) return;
+
+      let remainingQueue = latest.queue.length;
+      if (remainingQueue === 0) {
+        const kinds = selectedKindsList(apCfg);
+        const refill = await fetchEnrichmentQueue(kinds, 100, apCfg.includeMissingAvatars);
+        if (autopilotCancelEpoch !== myEpoch) return;
+        if (refill.ok) {
+          const attempted = await getAttemptedMap();
+          const freshItems = filterUnattempted(refill.items, attempted, Date.now());
+          const afterRefill = await mutateAutopilotState((s) => {
+            s.serverCounts = refill.counts;
+            if (s.status === "running") {
+              s.queue = freshItems;
+            }
+          });
+          if (afterRefill.status !== "running" || autopilotCancelEpoch !== myEpoch) return;
+          remainingQueue = afterRefill.queue.length;
+        }
+        if (remainingQueue === 0) {
+          await finishAutopilot(`Done! Visited ${latest.visitedToday} pages. Passive mode now tracks deltas.`);
+          return;
+        }
+      }
+
+      // Zero throttling: keep watchdog alarm in case SW sleeps, and immediately continue loop.
+      await mutateAutopilotState((s) => {
+        s.lastMessage = `Running: ${latest.visitedToday} visited (${remainingQueue} left) · last: ${latest.lastVisitedPath}`;
+      });
+      await chrome.alarms.create(AUTOPILOT_STEP_ALARM, { delayInMinutes: 1 });
+    }
+  } catch (err) {
+    if (autopilotCancelEpoch !== myEpoch) return;
+    const msg = err instanceof Error ? err.message : "Autopilot step failed";
+    await scheduleAutopilotRetryAlarm(30_000, `Error: ${msg}; retrying.`);
+  }
+}
+
+async function startAutopilot(): Promise<{ ok: boolean; state: AutopilotState; error?: string }> {
+  const cfg = await getConfig();
+  const apCfg = await getAutopilotConfig();
+  const state = await getAutopilotState();
+  if (!cfg.serverUrl || !cfg.ingestToken) {
+    return { ok: false, state, error: "Configure Pulse Server URL and Ingest Token first." };
+  }
+  if (!cfg.enabled) {
+    return { ok: false, state, error: "Enable Pulse capture (Active) before starting Autopilot." };
+  }
+  const kinds = selectedKindsList(apCfg);
+  if (kinds.length === 0) {
+    return { ok: false, state, error: "Select at least one category to enrich." };
+  }
+
+  const fetched = await fetchEnrichmentQueue(kinds, 100, apCfg.includeMissingAvatars);
+  if (!fetched.ok) {
+    return { ok: false, state: await getAutopilotState(), error: fetched.error || "Could not load enrichment queue." };
+  }
+  const attempted = await getAttemptedMap();
+  const filtered = filterUnattempted(fetched.items, attempted, Date.now());
+
+  if (filtered.length === 0) {
+    const empty = await mutateAutopilotState((s) => {
+      s.serverCounts = fetched.counts;
+      s.blockedReason = "";
+      s.status = "idle";
+      s.queue = [];
+      s.lastMessage = "No unvisited missing items left for selected categories.";
+    });
+    return { ok: true, state: empty };
+  }
+
+  // Attach to the current active LinkedIn tab so the user can watch Autopilot in real time
+  // (and switch to another tab anytime while it keeps running in background).
+  let attachTabId: number | null = null;
+  let ownedTab = false;
+  try {
+    const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const cur = activeTabs[0];
+    if (cur?.id !== undefined && typeof cur.url === "string" && /^https:\/\/([^/]+\.)?linkedin\.com\//i.test(cur.url)) {
+      attachTabId = cur.id;
+      ownedTab = false;
+    }
+  } catch {
+    // Ignore tab query errors.
+  }
+
+  autopilotCancelEpoch += 1;
+  await chrome.alarms.clear(AUTOPILOT_STEP_ALARM);
+  // Wait for any canceling in-flight step to release before starting the new step.
+  if (autopilotStepPromise) {
+    await autopilotStepPromise.catch(() => {});
+  }
+
+  const started = await mutateAutopilotState((s) => {
+    s.serverCounts = fetched.counts;
+    s.blockedReason = "";
+    s.status = "running";
+    s.tabId = attachTabId;
+    s.tabOwnedByAutopilot = ownedTab;
+    s.queue = filtered;
+    s.lastMessage = `Starting Autopilot (${filtered.length} queued)…`;
+    s.lastActionAt = new Date().toISOString();
+  });
+
+  void triggerAutopilotStep();
+  return { ok: true, state: started };
+}
+
+async function stopAutopilot(): Promise<AutopilotState> {
+  const prev = await getAutopilotState();
+  if (prev.tabId !== null) {
+    try {
+      await chrome.tabs.sendMessage(prev.tabId, { type: "PULSE_COLLECT_COMMENTS_STOP" });
+    } catch {
+      // Ignore if tab has no active collector.
+    }
+  }
+  return finishAutopilot("Stopped by user.");
+}
+
+async function refreshAutopilotCounts(): Promise<{ ok: boolean; state: AutopilotState; error?: string }> {
+  const apCfg = await getAutopilotConfig();
+  const kinds = selectedKindsList(apCfg);
+  const fetched = await fetchEnrichmentQueue(
+    kinds.length > 0 ? kinds : ["profiles", "conversations", "posts", "organizations", "follows"],
+    10,
+    apCfg.includeMissingAvatars,
+  );
+  if (!fetched.ok) {
+    return { ok: false, state: await getAutopilotState(), error: fetched.error };
+  }
+  const updated = await mutateAutopilotState((s) => {
+    s.serverCounts = fetched.counts;
+  });
+  return { ok: true, state: updated };
+}
+
+async function getLastTrackedPost(): Promise<LastTrackedPost | null> {
+  const res = await chrome.storage.local.get(STORAGE_LAST_TRACKED);
+  return (res[STORAGE_LAST_TRACKED] as LastTrackedPost | undefined) || null;
+}
+
+async function saveLastTrackedPost(info: LastTrackedPost): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_LAST_TRACKED]: info });
+}
+
+function flashBadge(text: string, color: string) {
+  try {
+    void chrome.action.setBadgeBackgroundColor({ color });
+    void chrome.action.setBadgeText({ text });
+    setTimeout(() => {
+      void chrome.action.setBadgeText({ text: "" });
+    }, 4500);
+  } catch {
+    // Ignore badge errors.
+  }
+}
+
+function isLinkedInPostUrl(rawUrl: string): boolean {
+  return /^https:\/\/([^/]+\.)?linkedin\.com\/(posts|feed\/update|pulse)\//i.test(rawUrl.trim());
+}
+
+async function trackPostOnServer(params: {
+  url: string;
+  title?: string;
+  isSponsored?: boolean;
+  priorityEnrich?: boolean;
+}): Promise<{ ok: boolean; tracked?: LastTrackedPost; error?: string }> {
+  const cfg = await getConfig();
+  if (!cfg.serverUrl || !cfg.ingestToken) {
+    return { ok: false, error: "Configure Pulse Server URL and Ingest Token first." };
+  }
+  const cleanUrl = params.url.trim();
+  if (!isLinkedInPostUrl(cleanUrl)) {
+    return { ok: false, error: "Not a LinkedIn post URL (/posts/, /feed/update/, or /pulse/)." };
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const resp = await fetch(`${cfg.serverUrl}/api/ingest/track-post`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pulse-Ingest-Token": cfg.ingestToken,
+      },
+      body: JSON.stringify({
+        url: cleanUrl,
+        title: params.title || "",
+        is_sponsored: Boolean(params.isSponsored),
+        priority_enrich: params.priorityEnrich ?? true,
+      }),
+      signal: controller.signal,
+    });
+    if (resp.status === 401) {
+      return { ok: false, error: "Ingest token rejected (HTTP 401)." };
+    }
+    if (!resp.ok) {
+      const detail = (await resp.text().catch(() => "")).trim().slice(0, 120);
+      return { ok: false, error: `HTTP ${resp.status}${detail ? `: ${detail}` : ""}` };
+    }
+    const data = (await resp.json()) as {
+      id?: string;
+      post_id?: string;
+      url?: string;
+      title?: string;
+    };
+    const tracked: LastTrackedPost = {
+      id: data.id || "",
+      post_id: data.post_id || "",
+      url: data.url || cleanUrl,
+      title: data.title || params.title || "Tracked post",
+      pulseUrl: data.id ? `${cfg.serverUrl}/#/tracked/${encodeURIComponent(data.id)}` : `${cfg.serverUrl}/#/tracked`,
+      trackedAt: new Date().toISOString(),
+    };
+    await saveLastTrackedPost(tracked);
+    flashBadge("✓", "#275d45");
+    void refreshAutopilotCounts();
+    return { ok: true, tracked };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : "Failed to track post";
+    flashBadge("!", "#b42318");
+    return { ok: false, error };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function registerTrackPostContextMenu() {
+  try {
+    chrome.contextMenus.removeAll(() => {
+      void chrome.runtime.lastError;
+      chrome.contextMenus.create(
+        {
+          id: CONTEXT_MENU_TRACK_POST,
+          title: "Track post in PocketContext Pulse",
+          contexts: ["page", "link", "selection", "image"],
+          documentUrlPatterns: ["https://*.linkedin.com/*"],
+        },
+        () => {
+          void chrome.runtime.lastError;
+        },
+      );
+    });
+  } catch {
+    // Ignore if contextMenus unavailable.
+  }
+}
+
 // Keep periodic flush alarm registered so queued items sync even if MV3 worker sleeps.
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1 });
+  registerTrackPostContextMenu();
 });
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(FLUSH_ALARM, { periodInMinutes: 1 });
+  registerTrackPostContextMenu();
+  // Autopilot is strictly manual opt-in: after a browser restart, reset cleanly to idle.
+  void chrome.alarms.clear(AUTOPILOT_STEP_ALARM);
+  void mutateAutopilotState((s) => {
+    if (s.status === "running") {
+      s.status = "idle";
+      s.tabId = null;
+      s.tabOwnedByAutopilot = false;
+      s.currentItem = null;
+      s.lastMessage = "Idle. Click Start to visit missing items until you Stop.";
+    }
+  });
+});
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_TRACK_POST) return;
+  void (async () => {
+    let url = "";
+    let title = "";
+    let isSponsored = false;
+
+    if (typeof info.linkUrl === "string" && isLinkedInPostUrl(info.linkUrl)) {
+      url = info.linkUrl;
+    }
+    if (!url && tab?.id !== undefined) {
+      try {
+        const resp = (await chrome.tabs.sendMessage(tab.id, { type: "PULSE_GET_CONTEXT_POST" })) as {
+          hint?: { url?: string; title?: string; isSponsored?: boolean } | null;
+        } | null;
+        if (resp?.hint?.url) {
+          url = resp.hint.url;
+          title = resp.hint.title || "";
+          isSponsored = Boolean(resp.hint.isSponsored);
+        }
+      } catch {
+        // Content script may not be loaded on older tab before reload.
+      }
+    }
+    if (!url && typeof tab?.url === "string" && isLinkedInPostUrl(tab.url)) {
+      url = tab.url;
+    }
+
+    if (!url) {
+      flashBadge("!", "#b42318");
+      await saveLastTrackedPost({
+        id: "",
+        post_id: "",
+        url: "",
+        title: "",
+        pulseUrl: "",
+        trackedAt: new Date().toISOString(),
+        error: "Could not detect post link on this feed card (common on some sponsored ads). Open the post or right-click its link and retry.",
+      });
+      return;
+    }
+
+    const res = await trackPostOnServer({ url, title, isSponsored, priorityEnrich: true });
+    if (!res.ok) {
+      await saveLastTrackedPost({
+        id: "",
+        post_id: "",
+        url,
+        title,
+        pulseUrl: "",
+        trackedAt: new Date().toISOString(),
+        error: res.error || "Failed to track post",
+      });
+    }
+  })();
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === FLUSH_ALARM) {
-    void flushQueue(false);
+    void flushAllQueued(false, 5);
+  } else if (alarm.name === AUTOPILOT_STEP_ALARM) {
+    void triggerAutopilotStep();
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const urlToCheck = changeInfo.url || tab.url || "";
+  const blocked = isBlockedLinkedInURL(urlToCheck);
+  if (!blocked) return;
+  void getAutopilotState().then((state) => {
+    if (state.status === "running" && state.tabId !== null && state.tabId === tabId) {
+      void tripAutopilotCircuitBreaker(blocked);
+    }
+  });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void getAutopilotState().then((state) => {
+    if (state.tabId !== null && state.tabId === tabId) {
+      if (state.status === "running") {
+        void finishAutopilot("Stopped: Autopilot background tab was closed.");
+      } else {
+        void mutateAutopilotState((s) => {
+          if (s.tabId === tabId) s.tabId = null;
+        });
+      }
+    }
+  });
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   if (msg.type === "PULSE_CAPTURE" && msg.item) {
     void enqueueItem(msg.item as CapturedVoyagerItem);
@@ -445,6 +1559,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       d.lastContentBootAt = new Date().toISOString();
       d.lastContentPagePath = typeof msg.pagePath === "string" ? msg.pagePath : "";
     });
+    return false;
+  }
+  if (msg.type === "PULSE_RATE_LIMIT") {
+    const status = Number(msg.status || 0);
+    const path = typeof msg.path === "string" ? msg.path : "";
+    if (isRateLimitHTTPStatus(status)) {
+      void getAutopilotState().then((state) => {
+        if (state.status === "running" || (state.tabId !== null && sender.tab?.id === state.tabId)) {
+          void tripAutopilotCircuitBreaker(`Circuit breaker: LinkedIn returned HTTP ${status}${path ? ` (${path})` : ""}`);
+        }
+      });
+    }
     return false;
   }
   if (msg.type === "PULSE_DIAG" && msg.diag) {
@@ -463,8 +1589,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
   if (msg.type === "PULSE_GET_STATE") {
-    Promise.all([getConfig(), getStats(), getQueue(), getDiagnostics()]).then(([config, stats, queue, diag]) => {
-      sendResponse({ config, stats, queueLength: queue.length, diag });
+    Promise.all([
+      getConfig(),
+      getStats(),
+      getQueue(),
+      getDiagnostics(),
+      getAutopilotConfig(),
+      getAutopilotState(),
+      getLastTrackedPost(),
+    ]).then(([config, stats, queue, diag, autopilotConfig, autopilotState, lastTrackedPost]) => {
+      sendResponse({ config, stats, queueLength: queue.length, diag, autopilotConfig, autopilotState, lastTrackedPost });
     });
     return true;
   }
@@ -477,12 +1611,173 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "PULSE_FLUSH_NOW") {
-    flushQueue(true).then((res) => sendResponse(res));
+    flushAllQueued(true, 40).then((res) => sendResponse(res));
+    return true;
+  }
+  if (msg.type === "PULSE_SYNC_AVATARS") {
+    backfillAvatarsFromServer(6).then((res) => sendResponse(res));
     return true;
   }
   if (msg.type === "PULSE_CLEAR_QUEUE") {
     saveQueue([]).then(() => sendResponse({ ok: true }));
     return true;
   }
+  if (msg.type === "PULSE_AUTOPILOT_SET_CONFIG") {
+    setAutopilotConfig(msg.config || {}).then((autopilotConfig) => sendResponse({ ok: true, autopilotConfig }));
+    return true;
+  }
+  if (msg.type === "PULSE_AUTOPILOT_REFRESH") {
+    refreshAutopilotCounts().then((res) => sendResponse(res));
+    return true;
+  }
+  if (msg.type === "PULSE_AUTOPILOT_START") {
+    startAutopilot().then((res) => sendResponse(res));
+    return true;
+  }
+  if (msg.type === "PULSE_AUTOPILOT_STOP") {
+    stopAutopilot().then((state) => sendResponse({ ok: true, state }));
+    return true;
+  }
+  if (msg.type === "PULSE_AUTOPILOT_CLEAR_HISTORY") {
+    clearAttemptedHistory().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "PULSE_TRACK_CURRENT_POST") {
+    chrome.tabs
+      .query({ active: true, lastFocusedWindow: true })
+      .then(async (tabs) => {
+        const activeTab = tabs[0];
+        let url = typeof activeTab?.url === "string" ? activeTab.url : "";
+        let isSponsored = false;
+        let title = "";
+        if (activeTab?.id !== undefined) {
+          try {
+            const resp = (await chrome.tabs.sendMessage(activeTab.id, { type: "PULSE_GET_PAGE_POST" })) as {
+              hint?: { url?: string; title?: string; isSponsored?: boolean } | null;
+            } | null;
+            if (resp?.hint?.url) url = resp.hint.url;
+            if (resp?.hint?.title) title = resp.hint.title;
+            isSponsored = Boolean(resp?.hint?.isSponsored);
+          } catch {
+            // Fall back to tab.url directly.
+          }
+        }
+        const res = await trackPostOnServer({ url, title, isSponsored, priorityEnrich: true });
+        sendResponse(res);
+      })
+      .catch(() => sendResponse({ ok: false, error: "Could not read active tab." }));
+    return true;
+  }
+  if (msg.type === "PULSE_COLLECT_COMMENTS_START" || msg.type === "PULSE_COLLECT_COMMENTS_STOP" || msg.type === "PULSE_COLLECT_COMMENTS_STATUS") {
+    chrome.tabs
+      .query({ active: true, lastFocusedWindow: true })
+      .then(async (tabs) => {
+        const activeTab = tabs[0];
+        const url = activeTab?.url || "";
+        const isPost =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/(posts|feed\/update|pulse)\//i.test(url);
+        const isCreatorPosts =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/(creator\/grow\/manage-content\/posts|analytics\/creator\/|in\/[^/]+\/recent-activity)/i.test(url);
+        const isFollowersPage =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/network-manager\/people-follow\/followers/i.test(url);
+        const isFollowingPage =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/network-manager\/people-follow\/following/i.test(url);
+        if (!activeTab?.id || (!isPost && !isCreatorPosts && !isFollowersPage && !isFollowingPage)) {
+          sendResponse({ ok: false, isPostPage: false, isCreatorPosts: false, isFollowersPage: false, isFollowingPage: false, running: false, expanded: 0, maxExpansions: 20, message: "Open a LinkedIn post, Creator Posts, or Followers/Following page first." });
+          return;
+        }
+        try {
+          const resp = await chrome.tabs.sendMessage(activeTab.id, {
+            type: msg.type,
+            maxExpansions: typeof msg.maxExpansions === "number" ? msg.maxExpansions : (isFollowersPage || isFollowingPage ? 150 : 20),
+          });
+          sendResponse({ ok: true, isPostPage: isPost, isCreatorPosts, isFollowersPage, isFollowingPage, ...(resp || {}) });
+        } catch {
+          sendResponse({ ok: false, isPostPage: isPost, isCreatorPosts, isFollowersPage, isFollowingPage, running: false, expanded: 0, maxExpansions: 20, message: "Reload this LinkedIn tab once, then retry." });
+        }
+      })
+      .catch(() => sendResponse({ ok: false, isPostPage: false, isCreatorPosts: false, running: false, expanded: 0, maxExpansions: 20 }));
+    return true;
+  }
   return false;
+});
+
+// --- Backend-coordinated "Update on LinkedIn" auto-sync ---
+const recentSyncCheckMap = new Map<string, number>();
+
+async function isPulseAppOpenInBrowser(serverUrl: string): Promise<boolean> {
+  if (!serverUrl) return false;
+  try {
+    const origin = new URL(serverUrl).origin.toLowerCase();
+    const tabs = await chrome.tabs.query({});
+    return tabs.some((t) => typeof t.url === "string" && t.url.toLowerCase().startsWith(origin));
+  } catch {
+    return false;
+  }
+}
+
+async function checkAndTriggerPendingSync(tabId: number, tabUrl: string): Promise<void> {
+  if (!tabUrl || !/^https:\/\/([^/]+\.)?linkedin\.com\//i.test(tabUrl)) return;
+  if (isBlockedLinkedInURL(tabUrl)) return;
+
+  const dedupeKey = `${tabId}:${tabUrl.split("?")[0].split("#")[0].toLowerCase()}`;
+  const now = Date.now();
+  const prevAt = recentSyncCheckMap.get(dedupeKey) || 0;
+  if (now - prevAt < 8_000) return;
+  recentSyncCheckMap.set(dedupeKey, now);
+  if (recentSyncCheckMap.size > 100) {
+    for (const [k, ts] of recentSyncCheckMap) {
+      if (now - ts > 30_000) recentSyncCheckMap.delete(k);
+    }
+  }
+
+  const [cfg, apState] = await Promise.all([getConfig(), getAutopilotState()]);
+  if (!cfg.enabled || !cfg.serverUrl || !cfg.ingestToken) return;
+  // Don't collide with Autopilot if it owns this tab right now.
+  if (apState.status === "running" && apState.tabId === tabId) return;
+
+  // Only query Pulse backend when a Pulse UI tab is open in the browser (never wakes sleeping Drop during unrelated browsing).
+  const pulseOpen = await isPulseAppOpenInBrowser(cfg.serverUrl);
+  if (!pulseOpen) return;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6_000);
+  try {
+    const qs = new URLSearchParams({ url: tabUrl, consume: "1" });
+    const resp = await fetch(`${cfg.serverUrl}/api/ingest/sync-requests?${qs.toString()}`, {
+      method: "GET",
+      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return;
+    const data = (await resp.json()) as {
+      matched?: boolean;
+      request?: { id: string; url: string; kind: string };
+    };
+    if (!data.matched || !data.request) return;
+
+    // Brief settle for LinkedIn React hydration before starting active scan.
+    await new Promise((r) => setTimeout(r, 900));
+    try {
+      await chrome.tabs.sendMessage(tabId, {
+        type: "PULSE_SYNC_PAGE",
+        kind: data.request.kind,
+        url: data.request.url,
+      });
+    } catch {
+      // Tab may have closed or navigated away.
+    }
+    void flushAllQueued(false, 4);
+  } catch {
+    // Ignore transient network errors.
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== "complete") return;
+  const url = tab.url || "";
+  if (!/^https:\/\/([^/]+\.)?linkedin\.com\//i.test(url)) return;
+  void checkAndTriggerPendingSync(tabId, url);
 });

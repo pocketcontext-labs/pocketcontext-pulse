@@ -1,14 +1,17 @@
 {
   "manifest_version": 3,
   "name": "PocketContext Pulse",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Personal passive LinkedIn observer that streams visited profiles, connections, posts, messages, and notifications to your private PocketContext Pulse server.",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "tabs",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://*.linkedin.com/*",
+    "https://media.licdn.com/*",
     "https://*.bigconfig.online/*",
     "https://*.bigconfig.website/*",
     "https://*.pocketcontext.store/*",

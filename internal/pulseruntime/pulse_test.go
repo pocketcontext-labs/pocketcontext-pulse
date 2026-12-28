@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
@@ -266,5 +267,54 @@ func TestIngestTokenWriteOnlyAndRevocation(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked token must return 401, got %d", rec.Code)
+	}
+}
+
+func TestValidateIngestTokenThrottlesLastUsedAtWrites(t *testing.T) {
+	app, _ := newTestApp(t)
+
+	plain, meta, err := CreateIngestToken(app, "Throttle Check")
+	if err != nil {
+		t.Fatalf("CreateIngestToken: %v", err)
+	}
+
+	// First validation sets last_used_at.
+	got1, ok := ValidateIngestToken(app, plain)
+	if !ok || got1 == nil || got1.LastUsedAt == "" {
+		t.Fatalf("expected initial validation to populate last_used_at, got ok=%v meta=%+v", ok, got1)
+	}
+
+	// Set last_used_at to 1 minute ago (within 5-minute throttle window) and verify no write occurs.
+	recent := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+	rec, err := app.FindRecordById("ingest_tokens", meta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById: %v", err)
+	}
+	rec.Set("last_used_at", recent)
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("Save recent last_used_at: %v", err)
+	}
+
+	got2, ok := ValidateIngestToken(app, plain)
+	if !ok || got2 == nil {
+		t.Fatalf("expected second validation to succeed")
+	}
+	if got2.LastUsedAt != recent {
+		t.Fatalf("expected last_used_at to stay %q within throttle window, got %q", recent, got2.LastUsedAt)
+	}
+
+	// Set last_used_at to 10 minutes ago (past throttle window) and verify it refreshes.
+	stale := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	rec.Set("last_used_at", stale)
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("Save stale last_used_at: %v", err)
+	}
+
+	got3, ok := ValidateIngestToken(app, plain)
+	if !ok || got3 == nil {
+		t.Fatalf("expected third validation to succeed")
+	}
+	if got3.LastUsedAt == stale {
+		t.Fatalf("expected stale last_used_at %q to be refreshed", stale)
 	}
 }

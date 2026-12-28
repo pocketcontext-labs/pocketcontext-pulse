@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-const ingestTokenPrefix = "pulse_ing_"
+const (
+	ingestTokenPrefix        = "pulse_ing_"
+	ingestTokenTouchInterval = 5 * time.Minute
+)
 
 func hashIngestToken(plain string) string {
 	sum := sha256.Sum256([]byte(plain))
@@ -127,15 +131,28 @@ func ValidateIngestToken(app core.App, rawToken string) (*IngestTokenMeta, bool)
 	if rec.GetString("revoked_at") != "" {
 		return nil, false
 	}
-	now := NowUTC()
-	// Best-effort last_used_at touch (don't fail ingest if concurrent).
-	rec.Set("last_used_at", now)
-	_ = app.Save(rec)
+	nowTime := time.Now().UTC()
+	now := nowTime.Format(time.RFC3339)
+	lastUsed := strings.TrimSpace(rec.GetString("last_used_at"))
+	shouldTouch := lastUsed == ""
+	if !shouldTouch {
+		if parsed, err := time.Parse(time.RFC3339, lastUsed); err != nil || nowTime.Sub(parsed) >= ingestTokenTouchInterval {
+			shouldTouch = true
+		}
+	}
+	if shouldTouch {
+		// Best-effort throttled last_used_at touch to avoid unnecessary SQLite writes
+		// on every authenticated /api/ingest/* request.
+		rec.Set("last_used_at", now)
+		if err := app.Save(rec); err == nil {
+			lastUsed = now
+		}
+	}
 	return &IngestTokenMeta{
 		ID:          rec.Id,
 		Label:       rec.GetString("label"),
 		TokenPrefix: rec.GetString("token_prefix"),
-		LastUsedAt:  now,
+		LastUsedAt:  lastUsed,
 		RevokedAt:   "",
 		Created:     rec.GetString("created"),
 	}, true

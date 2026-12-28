@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -156,6 +158,91 @@ func registerIngestRoutes(e *core.ServeEvent) {
 		})
 	})
 
+	e.Router.GET("/api/ingest/enrichment-queue", func(re *core.RequestEvent) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		_, _, ok := authorizeIngest(re)
+		if !ok {
+			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
+		}
+		kinds := ParseEnrichmentKinds(re.Request.URL.Query().Get("kinds"))
+		limit := 25
+		if rawLimit := strings.TrimSpace(re.Request.URL.Query().Get("limit")); rawLimit != "" {
+			if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		rawAv := strings.ToLower(strings.TrimSpace(re.Request.URL.Query().Get("include_missing_avatars")))
+		includeMissingAvatars := rawAv == "1" || rawAv == "true"
+		out, err := BuildEnrichmentQueueWithOptions(re.App, kinds, limit, includeMissingAvatars)
+		if err != nil {
+			return writeAPIError(re, err)
+		}
+		return re.JSON(http.StatusOK, out)
+	})
+
+	e.Router.GET("/api/ingest/avatar-queue", func(re *core.RequestEvent) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		_, _, ok := authorizeIngest(re)
+		if !ok {
+			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
+		}
+		limit := 50
+		if rawLimit := strings.TrimSpace(re.Request.URL.Query().Get("limit")); rawLimit != "" {
+			if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		out, err := BuildAvatarBackfillQueue(re.App, limit)
+		if err != nil {
+			return writeAPIError(re, err)
+		}
+		return re.JSON(http.StatusOK, out)
+	})
+
+	e.Router.GET("/api/ingest/sync-requests", func(re *core.RequestEvent) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		_, _, ok := authorizeIngest(re)
+		if !ok {
+			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
+		}
+		rawURL := strings.TrimSpace(re.Request.URL.Query().Get("url"))
+		if rawURL != "" {
+			consumeRaw := strings.ToLower(strings.TrimSpace(re.Request.URL.Query().Get("consume")))
+			consume := consumeRaw == "1" || consumeRaw == "true"
+			if req, matched := MatchSyncRequest(rawURL, consume); matched {
+				return re.JSON(http.StatusOK, map[string]any{
+					"matched": true,
+					"request": req,
+				})
+			}
+			return re.JSON(http.StatusOK, map[string]any{
+				"matched": false,
+			})
+		}
+		return re.JSON(http.StatusOK, map[string]any{
+			"items": ListPendingSyncRequests(),
+		})
+	})
+
+	e.Router.POST("/api/ingest/avatars", func(re *core.RequestEvent) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		_, _, ok := authorizeIngest(re)
+		if !ok {
+			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
+		}
+		var req struct {
+			Items []AvatarBackfillItem `json:"items"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(re.Response, re.Request.Body, 4<<20)).Decode(&req); err != nil {
+			return re.BadRequestError("Invalid avatars payload JSON.", err)
+		}
+		out, err := ApplyAvatarBackfill(re.App, req.Items)
+		if err != nil {
+			return writeAPIError(re, err)
+		}
+		return re.JSON(http.StatusOK, out)
+	})
+
 	e.Router.POST("/api/ingest/batch", func(re *core.RequestEvent) error {
 		re.Response.Header().Set("Cache-Control", "no-store")
 		src, _, ok := authorizeIngest(re)
@@ -175,6 +262,32 @@ func registerIngestRoutes(e *core.ServeEvent) {
 			return writeAPIError(re, err)
 		}
 		return re.JSON(http.StatusOK, out)
+	})
+
+	e.Router.POST("/api/ingest/track-post", func(re *core.RequestEvent) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		_, _, ok := authorizeIngest(re)
+		if !ok {
+			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
+		}
+		var input map[string]any
+		if err := json.NewDecoder(http.MaxBytesReader(re.Response, re.Request.Body, 64<<10)).Decode(&input); err != nil {
+			return re.BadRequestError("Invalid track-post JSON.", err)
+		}
+		detail, err := addTrackedPost(re.App, input)
+		if err != nil {
+			return writeAPIError(re, err)
+		}
+		tp, _ := detail["tracked_post"].(map[string]any)
+		// Return minimal non-sensitive metadata only (never comments, profiles, or private notes).
+		return re.JSON(http.StatusOK, map[string]any{
+			"ok":           true,
+			"id":           tp["id"],
+			"post_id":      tp["post_id"],
+			"url":          tp["url"],
+			"title":        tp["title"],
+			"is_sponsored": tp["is_sponsored"],
+		})
 	})
 }
 
@@ -227,5 +340,13 @@ func writeAPIError(re *core.RequestEvent, err error) error {
 	if errors.As(err, &ae) {
 		return re.Error(ae.Status, ae.Message, nil)
 	}
+	method, path := "", ""
+	if re.Request != nil {
+		method = re.Request.Method
+		if re.Request.URL != nil {
+			path = re.Request.URL.Path
+		}
+	}
+	log.Printf("pulse api internal error method=%s path=%s err=%v", method, path, err)
 	return re.InternalServerError("Request failed.", err)
 }

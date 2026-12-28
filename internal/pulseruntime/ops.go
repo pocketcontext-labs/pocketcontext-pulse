@@ -43,19 +43,13 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		}, nil
 
 	case "profile.list":
-		limit, offset := pageBounds(input, 50, 200)
+		limit, offset := pageBounds(input, 48, 250)
+		return listProfilesEnriched(app, input, limit, offset)
+
+	case "profile.suggest":
+		limit, _ := pageBounds(input, 8, 20)
 		q := strings.TrimSpace(stringArg(input, "query"))
-		filter := ""
-		params := dbx.Params{}
-		if q != "" {
-			filter = "full_name ~ {:q} || headline ~ {:q} || current_company ~ {:q} || location ~ {:q} || public_id ~ {:q}"
-			params["q"] = q
-		}
-		items, err := listRecordsFiltered(app, "profiles", filter, params, "-last_seen_at,-updated", limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
+		return suggestProfiles(app, q, limit)
 
 	case "profile.get":
 		id := strings.TrimSpace(stringArg(input, "id"))
@@ -70,22 +64,37 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		posts, _ := listRecordsFiltered(app, "posts", "author_profile_id = {:id}", dbx.Params{"id": id}, "-published_at,-last_seen_at", 20, 0)
 		conns, _ := listRecordsFiltered(app, "connections", "profile_id = {:id}", dbx.Params{"id": id}, "-last_seen_at", 5, 0)
 		msgs, _ := listRecordsFiltered(app, "messages", "sender_profile_id = {:id}", dbx.Params{"id": id}, "-sent_at,-last_seen_at", 20, 0)
+		convs, latestConvID := findConversationsForProfile(app, id, 10)
+		experiences := listProfileExperiences(app, id)
 		return map[string]any{
-			"profile":     recordToMap(rec),
-			"aliases":     aliases,
-			"connections": conns,
-			"posts":       posts,
-			"messages":    msgs,
+			"profile":                recordToMap(rec),
+			"aliases":                aliases,
+			"connections":            conns,
+			"posts":                  posts,
+			"messages":               msgs,
+			"conversations":          convs,
+			"latest_conversation_id": latestConvID,
+			"experiences":            experiences,
 		}, nil
 
 	case "connection.list":
-		limit, offset := pageBounds(input, 50, 200)
+		limit, offset := pageBounds(input, 48, 250)
+		return listConnectionsEnriched(app, input, limit, offset)
+
+	case "connection.suggest":
+		limit, _ := pageBounds(input, 8, 20)
 		q := strings.TrimSpace(stringArg(input, "query"))
-		items, err := listConnectionsWithProfiles(app, q, limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
+		return suggestConnections(app, q, limit)
+
+	case "follow.list":
+		limit, offset := pageBounds(input, 48, 250)
+		return listFollowsEnriched(app, input, limit, offset)
+
+	case "follow.suggest":
+		limit, _ := pageBounds(input, 8, 20)
+		dir := strings.TrimSpace(stringArg(input, "direction"))
+		q := strings.TrimSpace(stringArg(input, "query"))
+		return suggestFollows(app, dir, q, limit)
 
 	case "post.list":
 		limit, offset := pageBounds(input, 50, 200)
@@ -100,9 +109,13 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 			clauses = append(clauses, "(text ~ {:q} || author_name ~ {:q})")
 			params["q"] = q
 		}
-		items, err := listRecordsFiltered(app, "posts", strings.Join(clauses, " && "), params, "-published_at,-last_seen_at", limit, offset)
+		recs, err := app.FindRecordsByFilter("posts", strings.Join(clauses, " && "), "-published_at,-last_seen_at", limit, offset, params)
 		if err != nil {
 			return nil, err
+		}
+		items := make([]map[string]any, 0, len(recs))
+		for _, rec := range recs {
+			items = append(items, enrichPostMapWithAuthor(app, rec))
 		}
 		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
 
@@ -115,71 +128,111 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		if err != nil {
 			return nil, notFound("post not found")
 		}
-		comments, _ := listRecordsFiltered(app, "comments", "post_id = {:id}", dbx.Params{"id": id}, "published_at,created", 100, 0)
+		commentRecs, _ := app.FindRecordsByFilter("comments", "post_id = {:id}", "-published_at,-created", 500, 0, dbx.Params{"id": id})
+		enrichedPost := enrichPostMapWithAuthor(app, rec)
+		threads := buildCommentThreads(app, rec, enrichedPost, commentRecs)
+		comments := make([]map[string]any, 0, len(commentRecs))
+		for _, c := range commentRecs {
+			cm := recordToMap(c)
+			if pid := strings.TrimSpace(c.GetString("author_profile_id")); pid != "" {
+				if pRec, err := app.FindRecordById("profiles", pid); err == nil && pRec != nil {
+					if ad := strings.TrimSpace(pRec.GetString("avatar_data")); ad != "" {
+						cm["author_avatar_data"] = ad
+					}
+					if hl := strings.TrimSpace(pRec.GetString("headline")); hl != "" {
+						cm["author_headline"] = hl
+					}
+					if pu := strings.TrimSpace(pRec.GetString("profile_url")); pu != "" {
+						cm["author_profile_url"] = pu
+					}
+				}
+			}
+			comments = append(comments, cm)
+		}
 		return map[string]any{
-			"post":     recordToMap(rec),
+			"post":     enrichedPost,
 			"comments": comments,
+			"threads":  threads,
 		}, nil
 
-	case "conversation.list":
+	case "tracked_post.list":
 		limit, offset := pageBounds(input, 50, 200)
 		q := strings.TrimSpace(stringArg(input, "query"))
-		filter := ""
-		params := dbx.Params{}
-		if q != "" {
-			filter = "title ~ {:q} || participant_names ~ {:q} || last_message_preview ~ {:q}"
-			params["q"] = q
-		}
-		items, err := listRecordsFiltered(app, "conversations", filter, params, "-last_message_at,-last_seen_at", limit, offset)
+		items, err := listTrackedPosts(app, q, limit, offset)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
+
+	case "tracked_post.get":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		postID := strings.TrimSpace(stringArg(input, "post_id"))
+		return getTrackedPostAudience(app, id, postID)
+
+	case "my_posts.list":
+		limit, offset := pageBounds(input, 100, 250)
+		q := strings.TrimSpace(stringArg(input, "query"))
+		sortBy := strings.TrimSpace(stringArg(input, "sort"))
+		return listMyPosts(app, q, sortBy, limit, offset)
+
+	case "conversation.list":
+		limit, offset := pageBounds(input, 80, 200)
+		q := strings.TrimSpace(stringArg(input, "query"))
+		chatType := strings.TrimSpace(stringArg(input, "chat_type"))
+		return listConversationsEnriched(app, q, chatType, limit, offset)
+
+	case "conversation.for_profile":
+		profileID := strings.TrimSpace(stringArg(input, "profile_id"))
+		if profileID == "" {
+			return nil, badRequest("profile_id is required")
+		}
+		convs, latestID := findConversationsForProfile(app, profileID, 10)
+		return map[string]any{
+			"conversation_id": latestID,
+			"conversations":   convs,
+		}, nil
+
+	case "message.get":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		if id == "" {
+			return nil, badRequest("id is required")
+		}
+		rec, err := app.FindRecordById("messages", id)
+		if err != nil {
+			return nil, notFound("message not found")
+		}
+		return map[string]any{"message": recordToMap(rec)}, nil
+
+	case "comment.get":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		if id == "" {
+			return nil, badRequest("id is required")
+		}
+		rec, err := app.FindRecordById("comments", id)
+		if err != nil {
+			return nil, notFound("comment not found")
+		}
+		return map[string]any{"comment": recordToMap(rec)}, nil
 
 	case "conversation.get":
 		id := strings.TrimSpace(stringArg(input, "id"))
 		if id == "" {
 			return nil, badRequest("id is required")
 		}
-		rec, err := app.FindRecordById("conversations", id)
-		if err != nil {
-			return nil, notFound("conversation not found")
-		}
-		msgs, _ := listRecordsFiltered(app, "messages", "conversation_id = {:id}", dbx.Params{"id": id}, "sent_at,created", 200, 0)
-		return map[string]any{
-			"conversation": recordToMap(rec),
-			"messages":     msgs,
-		}, nil
+		limit, offset := pageBounds(input, 30, 200)
+		return getConversationDetail(app, id, limit, offset)
 
 	case "notification.list":
-		limit, offset := pageBounds(input, 50, 200)
-		q := strings.TrimSpace(stringArg(input, "query"))
-		filter := ""
-		params := dbx.Params{}
-		if q != "" {
-			filter = "text ~ {:q} || actor_name ~ {:q} || kind ~ {:q}"
-			params["q"] = q
-		}
-		items, err := listRecordsFiltered(app, "notifications", filter, params, "-occurred_at,-last_seen_at", limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
+		limit, offset := pageBounds(input, 80, 250)
+		return listNotificationsEnriched(app, input, limit, offset)
 
 	case "organization.list":
-		limit, offset := pageBounds(input, 50, 200)
-		q := strings.TrimSpace(stringArg(input, "query"))
-		filter := ""
-		params := dbx.Params{}
-		if q != "" {
-			filter = "name ~ {:q} || industry ~ {:q} || tagline ~ {:q}"
-			params["q"] = q
-		}
-		items, err := listRecordsFiltered(app, "organizations", filter, params, "-last_seen_at", limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
+		limit, offset := pageBounds(input, 48, 250)
+		return listOrganizationsEnriched(app, input, limit, offset)
+
+	case "organization.get":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		return getOrganizationDetail(app, id)
 
 	case "ingest.runs":
 		limit, offset := pageBounds(input, 30, 100)
@@ -252,6 +305,30 @@ func handleWrite(app core.App, _ *http.Request, op string, input map[string]any,
 		}
 		return map[string]any{"profile": recordToMap(rec)}, nil
 
+	case "profile.avatar":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		if id == "" {
+			return nil, badRequest("id is required")
+		}
+		rec, err := app.FindRecordById("profiles", id)
+		if err != nil {
+			return nil, notFound("profile not found")
+		}
+		rawData := strings.TrimSpace(stringArg(input, "avatar_data"))
+		if rawData == "" {
+			rec.Set("avatar_data", "")
+		} else {
+			safe := SanitizeAvatarDataURI(rawData)
+			if safe == "" {
+				return nil, badRequest("avatar_data must be a valid WebP, JPEG, or PNG base64 data URI (<= 36 KiB)")
+			}
+			rec.Set("avatar_data", safe)
+		}
+		if err := app.Save(rec); err != nil {
+			return nil, err
+		}
+		return map[string]any{"profile": recordToMap(rec)}, nil
+
 	case "connection.note":
 		id := strings.TrimSpace(stringArg(input, "id"))
 		if id == "" {
@@ -266,6 +343,42 @@ func handleWrite(app core.App, _ *http.Request, op string, input map[string]any,
 			return nil, err
 		}
 		return map[string]any{"connection": recordToMap(rec)}, nil
+
+	case "conversation.note":
+		id := strings.TrimSpace(stringArg(input, "id"))
+		if id == "" {
+			return nil, badRequest("id is required")
+		}
+		rec, err := app.FindRecordById("conversations", id)
+		if err != nil {
+			return nil, notFound("conversation not found")
+		}
+		rec.Set("notes", stringArg(input, "notes"))
+		if err := app.Save(rec); err != nil {
+			return nil, err
+		}
+		owner := detectOwnerIdentity(app)
+		enriched := enrichConversations(app, []*core.Record{rec}, owner)
+		if len(enriched) == 1 {
+			return map[string]any{"conversation": enriched[0]}, nil
+		}
+		return map[string]any{"conversation": recordToMap(rec)}, nil
+
+	case "tracked_post.add":
+		return addTrackedPost(app, input)
+
+	case "tracked_post.update":
+		return updateTrackedPost(app, input)
+
+	case "tracked_post.delete":
+		return deleteTrackedPost(app, input)
+
+	case "sync.request":
+		sr, err := CreateSyncRequest(stringArg(input, "url"), stringArg(input, "kind"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "request": sr}, nil
 
 	case "token.create":
 		label := stringArg(input, "label")
@@ -306,8 +419,8 @@ func handleWrite(app core.App, _ *http.Request, op string, input map[string]any,
 }
 
 func overviewCounts(app core.App) (map[string]int64, error) {
-	tables := []string{"profiles", "organizations", "connections", "posts", "comments", "conversations", "messages", "notifications", "ingest_runs"}
-	out := make(map[string]int64, len(tables))
+	tables := []string{"profiles", "organizations", "connections", "follows", "posts", "comments", "conversations", "messages", "notifications", "tracked_posts", "ingest_runs"}
+	out := make(map[string]int64, len(tables)+2)
 	for _, tbl := range tables {
 		n, err := app.CountRecords(tbl)
 		if err != nil {
@@ -316,6 +429,11 @@ func overviewCounts(app core.App) (map[string]int64, error) {
 		}
 		out[tbl] = n
 	}
+	var followersCnt, followingCnt int64
+	_ = app.DB().NewQuery(`SELECT COUNT(*) FROM follows WHERE direction = 'follower'`).Row(&followersCnt)
+	_ = app.DB().NewQuery(`SELECT COUNT(*) FROM follows WHERE direction = 'following'`).Row(&followingCnt)
+	out["followers"] = followersCnt
+	out["following"] = followingCnt
 	return out, nil
 }
 
@@ -335,55 +453,43 @@ func listRecordsFiltered(app core.App, collection, filter string, params dbx.Par
 	return out, nil
 }
 
-func listConnectionsWithProfiles(app core.App, q string, limit, offset int) ([]map[string]any, error) {
-	sql := `SELECT c.id, c.profile_id, c.connected_at, c.connected_precision, c.source, c.status, c.notes, c.first_seen_at, c.last_seen_at,
-		COALESCE(p.public_id, '') AS public_id,
-		COALESCE(p.full_name, '') AS full_name,
-		COALESCE(p.headline, '') AS headline,
-		COALESCE(p.current_company, '') AS current_company,
-		COALESCE(p.current_title, '') AS current_title,
-		COALESCE(p.location, '') AS location,
-		COALESCE(p.profile_url, '') AS profile_url,
-		COALESCE(p.email, '') AS email
-		FROM connections c
-		LEFT JOIN profiles p ON p.id = c.profile_id`
-	params := dbx.Params{"limit": limit, "offset": offset}
-	if q != "" {
-		sql += ` WHERE lower(COALESCE(p.full_name,'')) LIKE {:q} OR lower(COALESCE(p.public_id,'')) LIKE {:q} OR lower(COALESCE(p.headline,'')) LIKE {:q} OR lower(COALESCE(p.current_company,'')) LIKE {:q} OR lower(COALESCE(p.location,'')) LIKE {:q}`
-		params["q"] = "%" + strings.ToLower(q) + "%"
+func findConversationsForProfile(app core.App, profileID string, limit int) ([]map[string]any, string) {
+	if profileID == "" {
+		return []map[string]any{}, ""
 	}
-	sql += ` ORDER BY c.connected_at DESC, c.last_seen_at DESC LIMIT {:limit} OFFSET {:offset}`
+	if limit <= 0 {
+		limit = 10
+	}
+	var convIDs []struct {
+		ID string `db:"id"`
+	}
+	_ = app.DB().NewQuery(`
+		SELECT cv.id
+		FROM conversations cv
+		WHERE cv.id IN (
+			SELECT DISTINCT m.conversation_id
+			FROM messages m
+			WHERE m.sender_profile_id = {:pid} AND TRIM(COALESCE(m.conversation_id, '')) != ''
+		)
+		OR cv.participant_profile_ids_json LIKE '%' || {:pid} || '%'
+		ORDER BY COALESCE(NULLIF(cv.last_message_at, ''), cv.last_seen_at) DESC
+		LIMIT {:limit}
+	`).Bind(dbx.Params{"pid": profileID, "limit": limit}).All(&convIDs)
 
-	var rows []struct {
-		ID                 string `db:"id" json:"id"`
-		ProfileID          string `db:"profile_id" json:"profile_id"`
-		ConnectedAt        string `db:"connected_at" json:"connected_at"`
-		ConnectedPrecision string `db:"connected_precision" json:"connected_precision"`
-		Source             string `db:"source" json:"source"`
-		Status             string `db:"status" json:"status"`
-		Notes              string `db:"notes" json:"notes"`
-		FirstSeenAt        string `db:"first_seen_at" json:"first_seen_at"`
-		LastSeenAt         string `db:"last_seen_at" json:"last_seen_at"`
-		PublicID           string `db:"public_id" json:"public_id"`
-		FullName           string `db:"full_name" json:"full_name"`
-		Headline           string `db:"headline" json:"headline"`
-		CurrentCompany     string `db:"current_company" json:"current_company"`
-		CurrentTitle       string `db:"current_title" json:"current_title"`
-		Location           string `db:"location" json:"location"`
-		ProfileURL         string `db:"profile_url" json:"profile_url"`
-		Email              string `db:"email" json:"email"`
+	out := make([]map[string]any, 0, len(convIDs))
+	latestID := ""
+	for _, row := range convIDs {
+		if row.ID == "" {
+			continue
+		}
+		if rec, err := app.FindRecordById("conversations", row.ID); err == nil && rec != nil {
+			if latestID == "" {
+				latestID = rec.Id
+			}
+			out = append(out, recordToMap(rec))
+		}
 	}
-	if err := app.DB().NewQuery(sql).Bind(params).All(&rows); err != nil {
-		return nil, err
-	}
-	out := make([]map[string]any, 0, len(rows))
-	for _, r := range rows {
-		b, _ := json.Marshal(r)
-		var m map[string]any
-		_ = json.Unmarshal(b, &m)
-		out = append(out, m)
-	}
-	return out, nil
+	return out, latestID
 }
 
 func recordToMap(r *core.Record) map[string]any {

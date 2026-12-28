@@ -138,4 +138,38 @@ describe("LinkedIn Flagship Web RSC Flight extractor", () => {
     expect(batch.notifications.length).toBeGreaterThanOrEqual(1);
     expect(batch.notifications.some((n) => n.text.includes("Ada Lovelace commented"))).toBe(true);
   });
+
+  it("extracts owner creator posts with impressions from /creator/grow/manage-content/posts/ Flight streams", () => {
+    const postUrn = "urn:li:activity:7540000000000000123";
+    // Simulate split 4KB __como_rehydration__ chunks concatenated with "" (no mid-string newline).
+    const chunkA = '1:"Why single-binary SQLite apps beat microservice sprawl."\n2:"3,850 impr';
+    const chunkB = 'essions"\n3:"92 reactions"\n4:"18 comments"\n5:"11 reposts"\n';
+    const rowChunk =
+      "10:" +
+      JSON.stringify({
+        componentKey: "CreatorPostRow_0",
+        nav: {
+          $type: "proto.sdui.actions.requests.RequestedArguments",
+          payload: {
+            activityUrn: "urn%3Ali%3Aactivity%3A7540000000000000123",
+          },
+        },
+        children: ["$1", "$2", "$3", "$4", "$5"],
+      }) +
+      "\n";
+
+    const batch = extractFlagshipBatch(
+      chunkA + chunkB + rowChunk,
+      "ssr://flagship/creator/grow/manage-content/posts/",
+      "https://www.linkedin.com/creator/grow/manage-content/posts/",
+    );
+    expect(batch.posts).toHaveLength(1);
+    expect(batch.posts[0].post_urn).toBe(postUrn);
+    expect(batch.posts[0].is_mine).toBe(true);
+    expect(batch.posts[0].impressions_count).toBe(3850);
+    expect(batch.posts[0].reactions_count).toBe(92);
+    expect(batch.posts[0].comments_count).toBe(18);
+    expect(batch.posts[0].reposts_count).toBe(11);
+    expect(batch.posts[0].text).toContain("single-binary SQLite");
+  });
 });
