@@ -33,7 +33,7 @@ func runDrop(args []string) (bool, int) {
 			"requires":            []string{"persistent_volume", "verified_owner_email", "sign_in_email"},
 			"optional":            []string{"s3_replica", "platform_backup_v1", "identity_login_v1"},
 			"minimum": map[string]any{
-				"memory_mib":   256,
+				"memory_mib":   512,
 				"cpu_quarters": 1,
 				"disk_mib":     1024,
 			},

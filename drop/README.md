@@ -7,7 +7,7 @@ bash drop/build.sh --dev
 ./drop/build/pocketcontext-pulse-drop-linux-amd64 --drop-manifest
 ```
 
-The static binary embeds the React UI and pinned Litestream 0.5.18 payload (`<= 90 MiB`), declares `drop/v2` with `256 MiB` minimum memory (`1×` tier), `identity_login_v1`, `platform_backup_v1`, and `s3_replica`, serving the app + MCP on port `8080` and authenticated Drop lifecycle hooks on port `8081`.
+The static binary embeds the React UI and pinned Litestream 0.5.18 payload (`<= 90 MiB`), declares `drop/v2` with `512 MiB` minimum memory (`2×` tier), `identity_login_v1`, `platform_backup_v1`, and `s3_replica`, serving the app + MCP on port `8080` and authenticated Drop lifecycle hooks on port `8081`.
 
 ## Deploying to PocketContext Drop Dev (`https://drop.bigconfig.website`)
 
@@ -19,5 +19,5 @@ The static binary embeds the React UI and pinned Litestream 0.5.18 payload (`<= 
    ```sh
    scripts/drop-dev-push.sh "<upload-url>"
    ```
-4. Complete creation (`builder.build_create` / **Create app** in UI) on tier `1×` (256 MiB).
+4. Complete creation (`builder.build_create` / **Create app** in UI) on tier `2×` (512 MiB).
 5. Open your new Pulse app URL, go to **Chrome & MCP**, generate a write-only Ingest Token (`pulse_ing_...`), and paste the URL + token into the unpacked Chrome Extension (`extension/dist/`).

@@ -23,7 +23,7 @@ make ext
 # 3. Go backend + Drop supervisor tests
 make test
 
-# 4. Static Linux/amd64 Drop guest binary (<= 90 MiB, 1x 256 MiB tier)
+# 4. Static Linux/amd64 Drop guest binary (<= 90 MiB, 2x 512 MiB tier)
 make drop-build
 ./drop/build/pocketcontext-pulse-drop-linux-amd64 --drop-manifest
 ```
