@@ -116,11 +116,12 @@ func TestSQLReaderDeniesSQLiteInternalsAndSecrets(t *testing.T) {
 		CREATE TABLE profiles(id TEXT PRIMARY KEY, natural_key TEXT, member_urn TEXT, public_id TEXT, profile_url TEXT, full_name TEXT, first_name TEXT, last_name TEXT, headline TEXT, location TEXT, current_company TEXT, current_title TEXT, about TEXT, industry TEXT, email TEXT, follower_count INTEGER, connection_degree TEXT, avatar_url TEXT, detail_level TEXT, detail_rank INTEGER, is_connected INTEGER, connected_at TEXT, is_follower INTEGER, is_following INTEGER, followed_at TEXT, messages_count INTEGER, last_message_at TEXT, posts_count INTEGER, last_post_at TEXT, comments_count INTEGER, last_comment_at TEXT, notifications_count INTEGER, last_notification_at TEXT, engagements_count INTEGER, last_engagement_at TEXT, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE follows(id TEXT PRIMARY KEY, natural_key TEXT, profile_id TEXT, direction TEXT, is_mutual INTEGER, source TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE profile_aliases(id TEXT PRIMARY KEY, profile_id TEXT, alias_kind TEXT, alias_value TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT);
+		CREATE TABLE profile_experiences(id TEXT PRIMARY KEY, natural_key TEXT, profile_id TEXT, organization_id TEXT, title TEXT, company_name TEXT, company_slug TEXT, company_url TEXT, employment_type TEXT, date_range TEXT, duration TEXT, location TEXT, description TEXT, skills_json TEXT, is_current INTEGER, sort_order INTEGER, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE organizations(id TEXT PRIMARY KEY, natural_key TEXT, org_urn TEXT, slug TEXT, name TEXT, industry TEXT, tagline TEXT, website TEXT, org_url TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE connections(id TEXT PRIMARY KEY, natural_key TEXT, profile_id TEXT, connected_at TEXT, connected_precision TEXT, source TEXT, status TEXT, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE posts(id TEXT PRIMARY KEY, natural_key TEXT, post_urn TEXT, author_profile_id TEXT, author_org_id TEXT, author_name TEXT, repost_of_urn TEXT, text TEXT, url TEXT, published_at TEXT, published_precision TEXT, reactions_count INTEGER, comments_count INTEGER, reposts_count INTEGER, impressions_count INTEGER, is_sponsored INTEGER, is_mine INTEGER, analytics_updated_at TEXT, source TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE comments(id TEXT PRIMARY KEY, natural_key TEXT, comment_urn TEXT, post_id TEXT, author_profile_id TEXT, author_name TEXT, parent_comment_id TEXT, text TEXT, published_at TEXT, published_precision TEXT, reactions_count INTEGER, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
-		CREATE TABLE conversations(id TEXT PRIMARY KEY, natural_key TEXT, conversation_urn TEXT, title TEXT, participant_names TEXT, participant_profile_ids_json TEXT, last_message_at TEXT, last_message_preview TEXT, message_count INTEGER, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
+		CREATE TABLE conversations(id TEXT PRIMARY KEY, natural_key TEXT, conversation_urn TEXT, title TEXT, participant_names TEXT, participant_profile_ids_json TEXT, last_message_at TEXT, last_message_preview TEXT, message_count INTEGER, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE messages(id TEXT PRIMARY KEY, natural_key TEXT, event_urn TEXT, conversation_id TEXT, sender_profile_id TEXT, sender_name TEXT, body TEXT, sent_at TEXT, sent_precision TEXT, is_from_me INTEGER, source TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE notifications(id TEXT PRIMARY KEY, natural_key TEXT, notification_urn TEXT, kind TEXT, actor_profile_id TEXT, actor_name TEXT, text TEXT, target_url TEXT, occurred_at TEXT, occurred_precision TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE catchup_events(id TEXT PRIMARY KEY, natural_key TEXT, profile_id TEXT, person_name TEXT, person_public_id TEXT, person_profile_url TEXT, category TEXT, headline TEXT, company_name TEXT, organization_id TEXT, suggested_message TEXT, event_date TEXT, reactions_count INTEGER, comments_count INTEGER, target_url TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
@@ -147,6 +148,12 @@ func TestSQLReaderDeniesSQLiteInternalsAndSecrets(t *testing.T) {
 	}
 	if r, err := engine.Query(ctx, "SELECT median(follower_count), sqrt(4) FROM profiles"); err != nil || len(r.Rows) != 1 {
 		t.Fatalf("math and percentile functions: %#v %v", r.Rows, err)
+	}
+	if r, err := engine.Query(ctx, "SELECT count(*) FROM profile_experiences"); err != nil || len(r.Rows) != 1 {
+		t.Fatalf("profile_experiences allowlisted read: %#v %v", r.Rows, err)
+	}
+	if r, err := engine.Query(ctx, "SELECT notes FROM conversations"); err != nil {
+		t.Fatalf("conversations.notes allowlisted read: %#v %v", r.Rows, err)
 	}
 
 	denied := []string{

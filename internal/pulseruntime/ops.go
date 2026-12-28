@@ -11,7 +11,62 @@ import (
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/buildinfo"
 )
 
-func handleRead(app core.App, r *http.Request, op string, input map[string]any) (any, error) {
+// ReadOps returns the canonical list of all read operations handled by DispatchRead.
+func ReadOps() []string {
+	return []string{
+		"workspace.info",
+		"stats.overview",
+		"search.global",
+		"search.suggest",
+		"profile.list",
+		"profile.suggest",
+		"profile.get",
+		"connection.list",
+		"connection.suggest",
+		"follow.list",
+		"follow.suggest",
+		"post.list",
+		"post.get",
+		"my_posts.list",
+		"tracked_post.list",
+		"tracked_post.get",
+		"conversation.list",
+		"conversation.for_profile",
+		"conversation.get",
+		"message.get",
+		"comment.get",
+		"notification.list",
+		"catchup.list",
+		"organization.list",
+		"organization.get",
+		"ingest.runs",
+		"enrichment.queue",
+		"token.list",
+		"settings.get",
+	}
+}
+
+// WriteOps returns the canonical list of all write operations handled by DispatchWrite.
+func WriteOps() []string {
+	return []string{
+		"ingest.batch",
+		"import.csv",
+		"profile.note",
+		"profile.avatar",
+		"connection.note",
+		"conversation.note",
+		"tracked_post.add",
+		"tracked_post.update",
+		"tracked_post.delete",
+		"sync.request",
+		"token.create",
+		"token.revoke",
+		"settings.mcp_redirects.set",
+	}
+}
+
+// DispatchRead executes a single authenticated Pulse read operation.
+func DispatchRead(app core.App, r *http.Request, op string, input map[string]any) (any, error) {
 	switch op {
 	case "workspace.info":
 		counts, err := overviewCounts(app)
@@ -29,6 +84,14 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 			"drop_app_support_url":    os.Getenv("DROP_APP_SUPPORT_URL"),
 			"mcp_redirect_exceptions": redirects,
 			"counts":                  counts,
+			"read_ops":                ReadOps(),
+			"write_ops":               WriteOps(),
+			"portable_backup": map[string]any{
+				"format":       "drop-backup/v1",
+				"backup_path":  "/api/pulse/portable-backup",
+				"restore_path": "/api/pulse/portable-restore",
+				"max_bytes":    portableRestoreMaxBytes,
+			},
 		}, nil
 
 	case "stats.overview":
@@ -254,6 +317,26 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		}
 		return map[string]any{"items": items, "limit": limit, "offset": offset}, nil
 
+	case "enrichment.queue":
+		limit, _ := pageBounds(input, 25, 100)
+		var rawKinds string
+		if s := strings.TrimSpace(stringArg(input, "kinds")); s != "" {
+			rawKinds = s
+		} else if list, ok := input["kinds"].([]any); ok {
+			parts := make([]string, 0, len(list))
+			for _, elem := range list {
+				if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, strings.TrimSpace(s))
+				}
+			}
+			rawKinds = strings.Join(parts, ",")
+		} else if list, ok := input["kinds"].([]string); ok {
+			rawKinds = strings.Join(list, ",")
+		}
+		kinds := ParseEnrichmentKinds(rawKinds)
+		includeMissingAvatars := boolArg(input, "include_missing_avatars")
+		return BuildEnrichmentQueueWithOptions(app, kinds, limit, includeMissingAvatars)
+
 	case "token.list":
 		tokens, err := ListIngestTokens(app)
 		if err != nil {
@@ -266,9 +349,13 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		if err != nil {
 			return nil, err
 		}
+		host := ""
+		if r != nil {
+			host = r.Host
+		}
 		return map[string]any{
 			"mcp_redirect_exceptions": redirects,
-			"host":                    r.Host,
+			"host":                    host,
 		}, nil
 
 	default:
@@ -276,7 +363,8 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 	}
 }
 
-func handleWrite(app core.App, _ *http.Request, op string, input map[string]any, actor, _ string, _ string) (any, error) {
+// DispatchWrite executes a single authenticated Pulse write operation.
+func DispatchWrite(app core.App, _ *http.Request, op string, input map[string]any, actor, _ string, _ string) (any, error) {
 	switch op {
 	case "ingest.batch":
 		b, err := json.Marshal(input)
@@ -545,16 +633,33 @@ func boolArg(m map[string]any, key string) bool {
 	return b
 }
 
+func intArg(m map[string]any, key string) (int, bool) {
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
 func pageBounds(m map[string]any, defLimit, maxLimit int) (int, int) {
 	limit := defLimit
 	offset := 0
-	if m != nil {
-		if v, ok := m["limit"].(float64); ok && int(v) > 0 {
-			limit = int(v)
-		}
-		if v, ok := m["offset"].(float64); ok && int(v) >= 0 {
-			offset = int(v)
-		}
+	if v, ok := intArg(m, "limit"); ok && v > 0 {
+		limit = v
+	}
+	if v, ok := intArg(m, "offset"); ok && v >= 0 {
+		offset = v
 	}
 	if limit > maxLimit {
 		limit = maxLimit

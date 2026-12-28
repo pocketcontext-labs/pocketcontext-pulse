@@ -12,9 +12,31 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 	}
 
 	// Internal security collections must NEVER be exposed in server.json.
-	for _, secret := range []string{"users", "ingest_tokens", "pulse_settings"} {
+	for _, secret := range []string{"users", "ingest_tokens", "pulse_settings", "sync_requests"} {
 		if cfg.Listed(secret) {
 			t.Fatalf("secret/internal collection %q must NOT be listed in server.json", secret)
+		}
+	}
+
+	// profile_experiences and conversations.notes must be exposed; binary blobs must NOT be exposed.
+	if !cfg.Listed("profile_experiences") {
+		t.Fatalf("expected profile_experiences to be listed in server.json")
+	}
+	hasConvNotes := false
+	for _, col := range cfg.Columns["conversations"] {
+		if col == "notes" {
+			hasConvNotes = true
+			break
+		}
+	}
+	if !hasConvNotes {
+		t.Fatalf("expected conversations.notes to be listed in server.json")
+	}
+	for table, cols := range cfg.Columns {
+		for _, col := range cols {
+			if col == "avatar_data" || col == "logo_data" {
+				t.Fatalf("binary blob column %s.%s must NOT be exposed in server.json", table, col)
+			}
 		}
 	}
 

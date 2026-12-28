@@ -74,7 +74,7 @@ func registerAuthenticatedRoutes(e *core.ServeEvent) {
 		if req.Input == nil {
 			req.Input = map[string]any{}
 		}
-		out, err := handleRead(re.App, re.Request, strings.TrimSpace(req.Op), req.Input)
+		out, err := DispatchRead(re.App, re.Request, strings.TrimSpace(req.Op), req.Input)
 		if err != nil {
 			return writeAPIError(re, err)
 		}
@@ -96,7 +96,7 @@ func registerAuthenticatedRoutes(e *core.ServeEvent) {
 			if req.Input == nil {
 				req.Input = map[string]any{}
 			}
-			out, err := handleWrite(re.App, re.Request, strings.TrimSpace(req.Op), req.Input, actor, req.ReportedAgent, req.IdempotencyKey)
+			out, err := DispatchWrite(re.App, re.Request, strings.TrimSpace(req.Op), req.Input, actor, req.ReportedAgent, req.IdempotencyKey)
 			if err != nil {
 				return writeAPIError(re, err)
 			}
