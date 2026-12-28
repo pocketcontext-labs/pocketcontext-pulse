@@ -75,7 +75,7 @@ import {
   type TrackedPostDetail,
   type TrackedPostRow,
 } from "./api";
-import { dataUriToBlobUrl } from "./kit";
+import { dataUriToBlobUrl, registerGlobalSearchShortcut } from "./kit";
 import Brand from "./Brand";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
@@ -2000,22 +2000,25 @@ export default function App() {
     }
   }, []);
 
-  const fetchConversationDetail = useCallback(async (id: string) => {
+  const fetchConversationDetail = useCallback(async (id: string, focusMsgId?: string) => {
     if (!api.isSignedIn() || !id) return;
     try {
+      const effectiveFocus = focusMsgId || messageIdFromHash(window.location.hash);
       const data = await api.read<{
         conversation: ConversationRecord;
         messages: MessageRecord[];
         total_messages?: number;
         has_more?: boolean;
-      }>("conversation.get", { id, limit: 30, offset: 0 });
-      chatAnchorModeRef.current = "bottom";
+      }>("conversation.get", { id, limit: effectiveFocus ? 200 : 30, offset: 0 });
+      const msgs = data.messages || [];
+      const hasFocusedMsg = Boolean(effectiveFocus) && msgs.some((m) => m.id === effectiveFocus);
+      chatAnchorModeRef.current = hasFocusedMsg ? "none" : "bottom";
       setShowChatInfo(false);
       setChatScrolledUp(false);
       setSelectedConv({
         conversation: data.conversation,
-        messages: data.messages || [],
-        totalMessages: data.total_messages ?? (data.messages?.length || 0),
+        messages: msgs,
+        totalMessages: data.total_messages ?? msgs.length,
         hasMore: Boolean(data.has_more),
         loadingOlder: false,
       });
@@ -2047,7 +2050,7 @@ export default function App() {
     const convId = resourceIdFromHash(hash, "messages");
     if (convId) {
       if (selectedConv?.conversation.id !== convId) {
-        void fetchConversationDetail(convId);
+        void fetchConversationDetail(convId, messageIdFromHash(hash));
       }
     } else if (tabFromHash(hash) === "messages" && selectedConv && conversations.length === 0) {
       setSelectedConv(null);
@@ -2191,14 +2194,15 @@ export default function App() {
 
   // Global ⌘K / Ctrl+K shortcut to jump straight to Global Search from anywhere in Pulse.
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        window.location.hash = "#/search";
+    return registerGlobalSearchShortcut(() => {
+      const existingInput = document.querySelector<HTMLInputElement>('input[aria-label="Global search"]');
+      if (existingInput) {
+        existingInput.focus();
+        existingInput.select();
+        return;
       }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+      window.location.hash = "#/search";
+    });
   }, []);
 
   const runGlobalSearch = async (e: React.FormEvent) => {
@@ -2400,7 +2404,7 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const openConversation = async (id: string) => {
+  const openConversation = async (id: string, focusMsgId?: string) => {
     if (!id) return;
     openedModalFromHashRef.current = null;
     setSelectedProfile(null);
@@ -2409,11 +2413,12 @@ export default function App() {
       setQuery("");
       setTab("messages");
     }
-    const targetHash = conversationHref(id);
+    const targetHash = focusMsgId ? messagePermalinkHref(id, focusMsgId) : conversationHref(id);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
+      setHash(targetHash);
     }
-    await fetchConversationDetail(id);
+    await fetchConversationDetail(id, focusMsgId);
   };
 
   const openConversationForProfile = async (profileId: string, knownConvId?: string) => {
@@ -2804,10 +2809,11 @@ export default function App() {
                 kind: "notifications",
               };
             }
-            if (!syncAction) return null;
+            const showSearch = tab !== "search";
+            if (!showSearch && !syncAction) return null;
             return (
               <div className="flex items-center gap-2 shrink-0">
-                {tab !== "search" && (
+                {showSearch && (
                   <a
                     href="#/search"
                     onClick={(e) => {
@@ -2826,24 +2832,26 @@ export default function App() {
                     </kbd>
                   </a>
                 )}
-                <a
-                  href={syncAction.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() =>
-                    triggerLinkedInSync(
-                      syncAction!.url,
-                      syncAction!.kind,
-                      syncAction!.targetLabel ? { label: syncAction!.targetLabel } : undefined,
-                    )
-                  }
-                  title="Open on LinkedIn — the Pulse extension will automatically scan and sync this page"
-                  className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
-                >
-                  <span className="hidden sm:inline">{syncAction.label}</span>
-                  <span className="sm:hidden">Update</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
+                {syncAction && (
+                  <a
+                    href={syncAction.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() =>
+                      triggerLinkedInSync(
+                        syncAction!.url,
+                        syncAction!.kind,
+                        syncAction!.targetLabel ? { label: syncAction!.targetLabel } : undefined,
+                      )
+                    }
+                    title="Open on LinkedIn — the Pulse extension will automatically scan and sync this page"
+                    className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
+                  >
+                    <span className="hidden sm:inline">{syncAction.label}</span>
+                    <span className="sm:hidden">Update</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
               </div>
             );
           })()}
@@ -2973,7 +2981,7 @@ export default function App() {
                                 if (hit.type === "profile" && hit.profile_id) void openProfile(hit.profile_id);
                                 else if (hit.type === "company" && hit.org_id) openCompanyPage(hit.org_id);
                                 else if (hit.type === "message" && hit.conversation_id) {
-                                  void openConversation(hit.conversation_id);
+                                  void openConversation(hit.conversation_id, hit.id);
                                 } else if (hit.tracked_id) openTrackedPage(hit.tracked_id);
                                 else if (hit.post_id) void openPost(hit.post_id);
                                 else window.location.hash = hit.pulse_href;
@@ -3079,7 +3087,7 @@ export default function App() {
                 hash={hash}
                 onOpenProfile={(id) => void openProfile(id)}
                 onOpenCompany={(id) => openCompanyPage(id)}
-                onOpenConversation={(id) => void openConversation(id)}
+                onOpenConversation={(id, focusMsgId) => void openConversation(id, focusMsgId)}
                 onOpenPost={(id) => void openPost(id)}
                 onOpenTracked={(id) => openTrackedPage(id)}
                 onNavigateHash={(h) => {

@@ -23,36 +23,9 @@ import {
   type GlobalSearchResponse,
 } from "./api";
 import { helpIds, PageExplainer } from "./HideHelp";
+import { dataUriToBlobUrl, loadRecentSearches, saveRecentSearch, splitHighlightSegments } from "./kit";
 
 const RECENT_SEARCHES_KEY = "pulse_recent_global_searches";
-
-function loadRecentSearches(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).slice(0, 8) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveRecentSearch(q: string): string[] {
-  const clean = q.trim();
-  if (clean.length < 2) return loadRecentSearches();
-  const prev = loadRecentSearches().filter((x) => x.toLowerCase() !== clean.toLowerCase());
-  const next = [clean, ...prev].slice(0, 8);
-  try {
-    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-  return next;
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 export function HighlightedText({
   text,
@@ -65,27 +38,24 @@ export function HighlightedText({
 }) {
   const src = text || "";
   if (!src) return null;
-  const active = terms.filter((t) => t && t.length >= 2);
-  if (active.length === 0) {
+  const segments = splitHighlightSegments(src, terms);
+  if (segments.length === 1 && !segments[0].hit) {
     return <span className={className}>{src}</span>;
   }
-  const pattern = new RegExp(`(${active.map(escapeRegExp).join("|")})`, "gi");
-  const parts = src.split(pattern);
   return (
     <span className={className}>
-      {parts.map((part, idx) => {
-        const isHit = active.some((t) => t.toLowerCase() === part.toLowerCase());
-        return isHit ? (
+      {segments.map((seg, idx) =>
+        seg.hit ? (
           <mark
             key={idx}
             className="bg-amber-200/80 dark:bg-amber-400/30 text-[var(--pc-text)] rounded px-0.5 font-semibold"
           >
-            {part}
+            {seg.text}
           </mark>
         ) : (
-          <span key={idx}>{part}</span>
-        );
-      })}
+          <span key={idx}>{seg.text}</span>
+        ),
+      )}
     </span>
   );
 }
@@ -215,7 +185,7 @@ export default function GlobalSearchView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [err, setErr] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
-  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches(RECENT_SEARCHES_KEY));
   const [mobileFacetsOpen, setMobileFacetsOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -336,7 +306,7 @@ export default function GlobalSearchView({
         setData(res);
         setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
         if (!append && queryInput.trim().length >= 2) {
-          setRecentSearches(saveRecentSearch(queryInput.trim()));
+          setRecentSearches(saveRecentSearch(RECENT_SEARCHES_KEY, queryInput.trim()));
         }
       } catch (e) {
         if (seq !== seqRef.current) return;
@@ -849,15 +819,15 @@ export default function GlobalSearchView({
                 >
                   {/* Visual icon / avatar / logo */}
                   <div className="shrink-0 pt-0.5">
-                    {hit.type === "company" && hit.logo_data ? (
+                    {hit.type === "company" && dataUriToBlobUrl(hit.logo_data) ? (
                       <img
-                        src={hit.logo_data}
+                        src={dataUriToBlobUrl(hit.logo_data) || undefined}
                         alt={hit.title}
                         className="h-10 w-10 rounded-lg object-cover border border-[var(--pc-border)] bg-white"
                       />
-                    ) : hit.avatar_data ? (
+                    ) : dataUriToBlobUrl(hit.avatar_data) ? (
                       <img
-                        src={hit.avatar_data}
+                        src={dataUriToBlobUrl(hit.avatar_data) || undefined}
                         alt={hit.title}
                         className="h-10 w-10 rounded-full object-cover border border-[var(--pc-border)]"
                       />
