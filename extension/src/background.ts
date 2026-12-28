@@ -4,7 +4,7 @@
 // and popup state API.
 
 import { classifySurface, type CapturedVoyagerItem, type PulsePageDiag } from "./filter";
-import { startDevHotReloadPolling } from "./kit";
+import { buildIngestHeaders, startDevHotReloadPolling } from "./kit";
 import {
   defaultAutopilotConfig,
   defaultAutopilotState,
@@ -241,7 +241,7 @@ async function backfillAvatarsFromServer(maxRounds = 4): Promise<{
   for (let round = 0; round < maxRounds; round++) {
     const qResp = await fetch(`${cfg.serverUrl}/api/ingest/avatar-queue?limit=50`, {
       method: "GET",
-      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken),
     });
     if (!qResp.ok) {
       return {
@@ -280,10 +280,9 @@ async function backfillAvatarsFromServer(maxRounds = 4): Promise<{
 
     const pResp = await fetch(`${cfg.serverUrl}/api/ingest/avatars`, {
       method: "POST",
-      headers: {
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken, {
         "Content-Type": "application/json",
-        "X-Pulse-Ingest-Token": cfg.ingestToken,
-      },
+      }),
       body: JSON.stringify({ items: payloadItems }),
     });
     if (!pResp.ok) {
@@ -605,10 +604,9 @@ async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: num
 
         const resp = await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
           method: "POST",
-          headers: {
+          headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken, {
             "Content-Type": "application/json",
-            "X-Pulse-Ingest-Token": cfg.ingestToken,
-          },
+          }),
           body: JSON.stringify(reqBody),
           signal: controller.signal,
         });
@@ -756,7 +754,7 @@ async function pingServer(): Promise<{ ok: boolean; label?: string; error?: stri
   try {
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/ping`, {
       method: "GET",
-      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken),
       signal: controller.signal,
     });
     if (!resp.ok) {
@@ -884,7 +882,7 @@ async function fetchEnrichmentQueue(
     }
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/enrichment-queue?${qs.toString()}`, {
       method: "GET",
-      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken),
       signal: controller.signal,
     });
     if (resp.status === 401) {
@@ -1442,10 +1440,9 @@ async function trackPostOnServer(params: {
   try {
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/track-post`, {
       method: "POST",
-      headers: {
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken, {
         "Content-Type": "application/json",
-        "X-Pulse-Ingest-Token": cfg.ingestToken,
-      },
+      }),
       body: JSON.stringify({
         url: cleanUrl,
         title: params.title || "",
@@ -1776,7 +1773,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             `${cfg.serverUrl}/api/ingest/sync-requests?known=${encodeURIComponent(kind)}`,
             {
               method: "GET",
-              headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+              headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken),
               signal: controller.signal,
             },
           );
@@ -2009,7 +2006,7 @@ async function checkAndTriggerPendingSync(tabId: number, tabUrl: string): Promis
     const qs = new URLSearchParams({ url: tabUrl, consume: "1" });
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/sync-requests?${qs.toString()}`, {
       method: "GET",
-      headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+      headers: buildIngestHeaders("X-Pulse-Ingest-Token", cfg.ingestToken),
       signal: controller.signal,
     });
     if (!resp.ok) return;

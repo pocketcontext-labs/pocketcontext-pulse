@@ -223,4 +223,60 @@ describe("Pulse UI mirror contracts", () => {
       expect(readSpy.mock.calls.length).toBeGreaterThan(readCallsBefore);
     });
   });
+
+  it("renders ExtensionSetupCard in Connect tab and shows update badge on nav when extension update is available", async () => {
+    vi.spyOn(api, "isSignedIn").mockReturnValue(true);
+    vi.spyOn(api, "onAuthChange").mockReturnValue(() => {});
+    const downloadExtSpy = vi.spyOn(api, "downloadExtensionZip").mockResolvedValue(undefined);
+    vi.spyOn(api, "read").mockImplementation(async (op: string) => {
+      if (op === "workspace.info") {
+        return {
+          app: "pocketcontext-pulse",
+          version: "0.8.0",
+          extension: {
+            app_version: "0.8.0",
+            download_path: "/api/pulse/extension.zip",
+            embedded_available: true,
+            embedded_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+            embedded_size_bytes: 12345,
+            github_repo: "pocketcontext-labs/pocketcontext-pulse",
+            github_release_tag: "v0.8.0",
+            github_zip_url:
+              "https://github.com/pocketcontext-labs/pocketcontext-pulse/releases/download/v0.8.0/pocketcontext-pulse-extension-v0.8.0.zip",
+            github_sha256_url:
+              "https://github.com/pocketcontext-labs/pocketcontext-pulse/releases/download/v0.8.0/pocketcontext-pulse-extension-v0.8.0.zip.sha256",
+            install_dir: "~/.pocketcontext/extensions/pocketcontext-pulse",
+            last_seen_version: "0.7.5",
+            last_seen_at: "2026-12-28T18:00:00Z",
+            last_seen_label: "Work Chrome",
+            update_available: true,
+          },
+        };
+      }
+      return { counts: {}, recent_runs: [], items: [], total: 0 };
+    });
+
+    window.location.hash = "#/connect";
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Chrome extension v0\.7\.5 → update to v0\.8\.0/i)).toBeTruthy();
+    });
+
+    // Update dot appears on Connect nav link.
+    const aside = container.querySelector("aside");
+    expect(aside).toBeTruthy();
+    expect(within(aside!).getByLabelText("Chrome extension update available")).toBeTruthy();
+
+    // Primary Copy Agent Prompt button + GitHub Download link + embedded server fallback link are present.
+    expect(screen.getByRole("button", { name: /Copy Agent Prompt/i })).toBeTruthy();
+    const ghLink = screen.getByRole("link", { name: /Download \.zip \(v0\.8\.0\)/i });
+    expect(ghLink.getAttribute("href")).toContain("pocketcontext-pulse-extension-v0.8.0.zip");
+
+    const fallbackBtn = screen.getByRole("button", { name: /or download from this server/i });
+    fireEvent.click(fallbackBtn);
+    await waitFor(() => {
+      expect(downloadExtSpy).toHaveBeenCalledWith("pocketcontext-pulse-extension-v0.8.0.zip");
+    });
+  });
 });

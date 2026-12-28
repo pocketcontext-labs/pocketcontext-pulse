@@ -86,6 +86,7 @@ func DispatchRead(app core.App, r *http.Request, op string, input map[string]any
 			"counts":                  counts,
 			"read_ops":                ReadOps(),
 			"write_ops":               WriteOps(),
+			"extension":               ExtensionMetadata(app),
 			"portable_backup": map[string]any{
 				"format":       "drop-backup/v1",
 				"backup_path":  "/api/pulse/portable-backup",

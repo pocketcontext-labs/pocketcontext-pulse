@@ -17,6 +17,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver"
 	assets "github.com/pocketcontext-labs/pocketcontext-pulse"
+	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/buildinfo"
 )
 
 const portableBackupProjectStore = "pulse.portable.project"
@@ -54,6 +55,7 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 		}
 		registerAuthenticatedRoutes(e)
 		registerIngestRoutes(e)
+		registerExtensionBundleRoute(e)
 		registerPortableBackupRoute(e)
 		registerReaderRoutes(e, uiFS)
 		return e.Next()
@@ -130,7 +132,13 @@ func registerAuthenticatedRoutes(e *core.ServeEvent) {
 // X-Pulse-Ingest-Token (pulse_ing_...) header.
 func registerIngestRoutes(e *core.ServeEvent) {
 	authorizeIngest := func(re *core.RequestEvent) (source string, tokenLabel string, ok bool) {
+		recordVersion := func(label string) {
+			if extVer := strings.TrimSpace(re.Request.Header.Get(ExtensionVersionHeader)); extVer != "" {
+				RecordExtensionVersion(re.App, extVer, label)
+			}
+		}
 		if re.Auth != nil && re.Auth.Collection().Name == "users" {
+			recordVersion("owner-session")
 			return "owner", "owner-session", true
 		}
 		token := strings.TrimSpace(re.Request.Header.Get("X-Pulse-Ingest-Token"))
@@ -142,6 +150,7 @@ func registerIngestRoutes(e *core.ServeEvent) {
 			}
 		}
 		if meta, valid := ValidateIngestToken(re.App, token); valid && meta != nil {
+			recordVersion(meta.Label)
 			return "extension", meta.Label, true
 		}
 		return "", "", false
@@ -154,10 +163,11 @@ func registerIngestRoutes(e *core.ServeEvent) {
 			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
 		}
 		return re.JSON(http.StatusOK, map[string]any{
-			"ok":     true,
-			"app":    "pocketcontext-pulse",
-			"source": src,
-			"label":  label,
+			"ok":      true,
+			"app":     "pocketcontext-pulse",
+			"version": buildinfo.Version,
+			"source":  src,
+			"label":   label,
 		})
 	})
 

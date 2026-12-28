@@ -124,7 +124,7 @@ func (c *PublicConfig) Route(method, path string) bool {
 	if read {
 		switch path {
 		case "/", "/bundle/login", "/bundle/login.js", "/api/bundle/auth-mode",
-			"/api/context/schema", "/api/realtime", "/api/pulse/portable-backup",
+			"/api/context/schema", "/api/realtime", "/api/pulse/portable-backup", "/api/pulse/extension.zip",
 			"/api/ingest/ping", "/api/ingest/enrichment-queue", "/api/ingest/avatar-queue", "/api/ingest/sync-requests":
 			return true
 		}

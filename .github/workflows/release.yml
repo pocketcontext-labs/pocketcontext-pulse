@@ -57,16 +57,18 @@ jobs:
       - name: Install UI and Extension dependencies
         run: |
           (cd ui && pnpm install --frozen-lockfile)
-          (cd extension && pnpm install --frozen-lockfile && pnpm build)
+          (cd extension && pnpm install --frozen-lockfile && EXTENSION_VERSION="${{ steps.meta.outputs.version }}" pnpm build)
 
       - name: Build static Linux/amd64 Drop guest binary
         run: |
+          TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
           OUT="drop/build/pocketcontext-pulse-drop-linux-amd64"
           bash drop/build.sh --version "$VERSION" --output "$OUT"
           "./$OUT" --drop-manifest
           (cd drop/build && sha256sum pocketcontext-pulse-drop-linux-amd64 > pocketcontext-pulse-drop-linux-amd64.sha256)
-          (cd extension/dist && zip -qr "../../drop/build/pocketcontext-pulse-extension-${{ steps.meta.outputs.tag }}.zip" .)
+          cp extension/bundle/extension.zip "drop/build/pocketcontext-pulse-extension-${TAG}.zip"
+          (cd drop/build && sha256sum "pocketcontext-pulse-extension-${TAG}.zip" > "pocketcontext-pulse-extension-${TAG}.zip.sha256")
           ls -lh drop/build/
 
       - name: Publish GitHub Release assets
@@ -77,18 +79,23 @@ jobs:
           BIN="drop/build/pocketcontext-pulse-drop-linux-amd64"
           SHA_FILE="drop/build/pocketcontext-pulse-drop-linux-amd64.sha256"
           EXT_ZIP="drop/build/pocketcontext-pulse-extension-${TAG}.zip"
+          EXT_SHA_FILE="drop/build/pocketcontext-pulse-extension-${TAG}.zip.sha256"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$BIN" "$SHA_FILE" "$EXT_ZIP" --clobber
+            gh release upload "$TAG" "$BIN" "$SHA_FILE" "$EXT_ZIP" "$EXT_SHA_FILE" --clobber
           else
-            gh release create "$TAG" "$BIN" "$SHA_FILE" "$EXT_ZIP" \
+            gh release create "$TAG" "$BIN" "$SHA_FILE" "$EXT_ZIP" "$EXT_SHA_FILE" \
               --title "PocketContext Pulse ${TAG}" \
               --generate-notes
           fi
           SHA="$(awk '{print $1}' "$SHA_FILE")"
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/pocketcontext-pulse-drop-linux-amd64"
+          EXT_SHA="$(awk '{print $1}' "$EXT_SHA_FILE")"
+          EXT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/pocketcontext-pulse-extension-${TAG}.zip"
           {
             echo "### PocketContext Pulse Drop Release (${TAG})"
             echo "- **Binary URL:** ${URL}"
-            echo "- **SHA-256:** \`${SHA}\`"
+            echo "- **Binary SHA-256:** \`${SHA}\`"
+            echo "- **Extension ZIP URL:** ${EXT_URL}"
+            echo "- **Extension SHA-256:** \`${EXT_SHA}\`"
             echo "- **Commit URL:** https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
           } >> "$GITHUB_STEP_SUMMARY"

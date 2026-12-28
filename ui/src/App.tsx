@@ -74,10 +74,12 @@ import {
   type ThreadedComment,
   type TrackedPostDetail,
   type TrackedPostRow,
+  type WorkspaceInfo,
 } from "./api";
 import { dataUriToBlobUrl, registerGlobalSearchShortcut } from "./kit";
 import BackupRestoreModal from "./BackupRestoreModal";
 import Brand from "./Brand";
+import ExtensionSetupCard from "./ExtensionSetupCard";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
 import { helpContent, guideTopicFromHash, type HelpTopic } from "./helpContent";
@@ -959,6 +961,7 @@ export default function App() {
 
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [recentRuns, setRecentRuns] = useState<IngestRunRecord[]>([]);
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [profilesSummary, setProfilesSummary] = useState<ProfilesSummary | null>(null);
   const [profilesTotal, setProfilesTotal] = useState<number>(0);
@@ -1122,6 +1125,23 @@ export default function App() {
   useEffect(() => {
     return api.onAuthChange(() => setSignedIn(api.isSignedIn()));
   }, []);
+
+  useEffect(() => {
+    if (!signedIn) {
+      setWorkspaceInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .read<WorkspaceInfo>("workspace.info")
+      .then((info) => {
+        if (!cancelled && info) setWorkspaceInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn]);
 
   useEffect(() => {
     const onHash = () => {
@@ -1394,8 +1414,12 @@ export default function App() {
         setCatchupEvents(data.items || []);
         setCatchupSummary(data.summary || null);
       } else if (activeTab === "connect") {
-        const data = await api.read<{ items: IngestTokenMeta[] }>("token.list");
+        const [data, wsInfo] = await Promise.all([
+          api.read<{ items: IngestTokenMeta[] }>("token.list"),
+          api.read<WorkspaceInfo>("workspace.info").catch(() => null),
+        ]);
         setTokens(data.items || []);
+        if (wsInfo) setWorkspaceInfo(wsInfo);
       }
     } catch (e) {
       const status = (e as { status?: number })?.status;
@@ -2653,6 +2677,13 @@ export default function App() {
             >
               <Icon className="h-4 w-4 shrink-0" />
               <span className="truncate">{label}</span>
+              {id === "connect" && workspaceInfo?.extension?.update_available && (
+                <span
+                  className="ml-auto h-2 w-2 rounded-full bg-[var(--pc-warn)] shrink-0"
+                  title="Chrome extension update available"
+                  aria-label="Chrome extension update available"
+                />
+              )}
             </a>
           );
         })}
@@ -7669,27 +7700,10 @@ export default function App() {
                       </div>
                     )}
                   </div>
-
-                  <div className="rounded-xl border border-[var(--pc-border)] bg-[var(--pc-surface-subtle)]/60 p-4 text-xs text-[var(--pc-text-muted)] space-y-1.5">
-                    <div className="font-semibold text-[var(--pc-text)]">
-                      Chrome Extension Setup (Unpacked / Developer Mode)
-                    </div>
-                    <ol className="list-decimal list-inside space-y-1 m-0 pl-0">
-                      <li>
-                        Open <code>chrome://extensions</code> and enable <strong>Developer mode</strong>.
-                      </li>
-                      <li>
-                        Click <strong>Load unpacked</strong> and select the built <code>extension/dist</code> folder
-                        from <code>pocketcontext-pulse</code>.
-                      </li>
-                      <li>
-                        Click the Pulse icon in Chrome, paste Server URL{" "}
-                        <code className="text-[var(--pc-accent)]">{origin}</code> and your Ingest Token, then browse
-                        LinkedIn normally.
-                      </li>
-                    </ol>
-                  </div>
                 </div>
+
+                {/* Chrome Extension Setup & Update */}
+                <ExtensionSetupCard info={workspaceInfo?.extension} origin={origin} />
               </div>
             )}
 

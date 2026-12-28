@@ -1,0 +1,301 @@
+package pulseruntime
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/buildinfo"
+)
+
+func newExtensionTestApp(t *testing.T) (*tests.TestApp, http.Handler, *core.Record) {
+	t.Helper()
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatalf("find users collection: %v", err)
+	}
+	owner := core.NewRecord(usersCol)
+	owner.SetEmail("owner@example.test")
+	owner.SetPassword("StrongTestPass!123")
+	if err := app.Save(owner); err != nil {
+		t.Fatalf("save owner user: %v", err)
+	}
+
+	r := router.NewRouter(func(w http.ResponseWriter, req *http.Request) (*core.RequestEvent, router.EventCleanupFunc) {
+		ev := &core.RequestEvent{App: app}
+		ev.Response = w
+		ev.Request = req
+		if req.Header.Get("X-Test-Auth") == "owner" {
+			ev.Auth = owner
+		}
+		return ev, nil
+	})
+	se := &core.ServeEvent{App: app, Router: r}
+	registerAuthenticatedRoutes(se)
+	registerIngestRoutes(se)
+	registerExtensionBundleRoute(se)
+
+	mux, err := r.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, mux, owner
+}
+
+func makeFakeExtensionZip(t *testing.T, manifestVersion string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`{"manifest_version":3,"name":"PocketContext Pulse","version":"` + manifestVersion + `"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestRecordExtensionVersionThrottlingAndUpdateDetection(t *testing.T) {
+	app, _, _ := newExtensionTestApp(t)
+
+	origVersion := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = origVersion })
+
+	// Empty or whitespace version is a no-op.
+	RecordExtensionVersion(app, "   \n\t ", "Laptop")
+	if st := readExtensionClientStatus(app); st.Version != "" {
+		t.Fatalf("expected empty version to be ignored, got %+v", st)
+	}
+
+	// Initial write stores version, seen_at, and token_label.
+	RecordExtensionVersion(app, "0.7.0", "Work Chrome")
+	st1 := readExtensionClientStatus(app)
+	if st1.Version != "0.7.0" || st1.TokenLabel != "Work Chrome" || st1.SeenAt == "" {
+		t.Fatalf("unexpected initial status: %+v", st1)
+	}
+
+	// Backdate seen_at to 1 minute ago (within 5-minute throttle window) and confirm same version does not overwrite.
+	recent := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+	rec, err := app.FindFirstRecordByFilter("pulse_settings", "key = {:k}", dbx.Params{"k": extensionStatusSettingKey})
+	if err != nil || rec == nil {
+		t.Fatalf("find extension_client_status: %v", err)
+	}
+	encodedRecent, _ := json.Marshal(extensionClientStatus{Version: "0.7.0", SeenAt: recent, TokenLabel: "Work Chrome"})
+	rec.Set("value_json", string(encodedRecent))
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("save backdated status: %v", err)
+	}
+
+	RecordExtensionVersion(app, "0.7.0", "Work Chrome")
+	st2 := readExtensionClientStatus(app)
+	if st2.SeenAt != recent {
+		t.Fatalf("expected throttled write to preserve seen_at %q, got %q", recent, st2.SeenAt)
+	}
+
+	// Version change bypasses throttle immediately.
+	RecordExtensionVersion(app, "0.7.5", "Home Chrome")
+	st3 := readExtensionClientStatus(app)
+	if st3.Version != "0.7.5" || st3.TokenLabel != "Home Chrome" || st3.SeenAt == recent {
+		t.Fatalf("expected version change to write immediately, got %+v", st3)
+	}
+
+	// Stale seen_at (> 5 minutes) refreshes even when version is unchanged.
+	stale := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	encodedStale, _ := json.Marshal(extensionClientStatus{Version: "0.7.5", SeenAt: stale, TokenLabel: "Home Chrome"})
+	rec.Set("value_json", string(encodedStale))
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("save stale status: %v", err)
+	}
+	RecordExtensionVersion(app, "0.7.5", "Home Chrome")
+	st4 := readExtensionClientStatus(app)
+	if st4.SeenAt == stale {
+		t.Fatalf("expected stale seen_at %q to be refreshed", stale)
+	}
+
+	// Strict tagged release: 0.7.5 < 0.8.0 => update_available=true and GitHub release URLs set.
+	buildinfo.Version = "0.8.0"
+	meta := ExtensionMetadata(app)
+	if meta["update_available"] != true {
+		t.Fatalf("expected update_available=true for 0.7.5 < 0.8.0, got %+v", meta)
+	}
+	if meta["github_release_tag"] != "v0.8.0" {
+		t.Fatalf("expected github_release_tag v0.8.0, got %v", meta["github_release_tag"])
+	}
+	wantZipURL := "https://github.com/pocketcontext-labs/pocketcontext-pulse/releases/download/v0.8.0/pocketcontext-pulse-extension-v0.8.0.zip"
+	if meta["github_zip_url"] != wantZipURL {
+		t.Fatalf("expected github_zip_url %q, got %v", wantZipURL, meta["github_zip_url"])
+	}
+	if meta["github_sha256_url"] != wantZipURL+".sha256" {
+		t.Fatalf("expected github_sha256_url %q, got %v", wantZipURL+".sha256", meta["github_sha256_url"])
+	}
+
+	// Matching version => update_available=false.
+	RecordExtensionVersion(app, "0.8.0", "Home Chrome")
+	metaEq := ExtensionMetadata(app)
+	if metaEq["update_available"] != false {
+		t.Fatalf("expected update_available=false when versions match, got %+v", metaEq)
+	}
+
+	// Newer extension version => update_available=false.
+	RecordExtensionVersion(app, "0.9.0", "Home Chrome")
+	metaNewer := ExtensionMetadata(app)
+	if metaNewer["update_available"] != false {
+		t.Fatalf("expected update_available=false when extension is newer, got %+v", metaNewer)
+	}
+
+	// Dev / untagged build => GitHub URLs MUST be omitted and update_available=false.
+	RecordExtensionVersion(app, "0.7.0", "Home Chrome")
+	for _, devVer := range []string{"dev", "0.8.0-dirty", "0.8.0-rc1", ""} {
+		buildinfo.Version = devVer
+		devMeta := ExtensionMetadata(app)
+		if devMeta["github_release_tag"] != "" || devMeta["github_zip_url"] != "" || devMeta["github_sha256_url"] != "" {
+			t.Fatalf("expected empty GitHub URLs for dev version %q, got %+v", devVer, devMeta)
+		}
+		if devMeta["update_available"] != false {
+			t.Fatalf("expected update_available=false for dev version %q, got %+v", devVer, devMeta)
+		}
+	}
+}
+
+func TestIngestPingRecordsExtensionVersionAndReturnsServerVersion(t *testing.T) {
+	app, mux, _ := newExtensionTestApp(t)
+
+	origVersion := buildinfo.Version
+	buildinfo.Version = "0.8.0"
+	t.Cleanup(func() { buildinfo.Version = origVersion })
+
+	plain, _, err := CreateIngestToken(app, "MacBook Chrome")
+	if err != nil {
+		t.Fatalf("CreateIngestToken: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/ingest/ping", nil)
+	req.Header.Set("X-Pulse-Ingest-Token", plain)
+	req.Header.Set(ExtensionVersionHeader, "0.7.4")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/ingest/ping, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK      bool   `json:"ok"`
+		App     string `json:"app"`
+		Version string `json:"version"`
+		Source  string `json:"source"`
+		Label   string `json:"label"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode ping response: %v", err)
+	}
+	if !resp.OK || resp.Version != "0.8.0" || resp.Source != "extension" || resp.Label != "MacBook Chrome" {
+		t.Fatalf("unexpected ping response: %+v", resp)
+	}
+
+	st := readExtensionClientStatus(app)
+	if st.Version != "0.7.4" || st.TokenLabel != "MacBook Chrome" || st.SeenAt == "" {
+		t.Fatalf("expected ping to record extension version 0.7.4, got %+v", st)
+	}
+
+	// Verify workspace.info exposes extension metadata cleanly.
+	infoAny, err := DispatchRead(app, nil, "workspace.info", map[string]any{})
+	if err != nil {
+		t.Fatalf("DispatchRead workspace.info: %v", err)
+	}
+	infoMap, ok := infoAny.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map from workspace.info, got %T", infoAny)
+	}
+	extMap, ok := infoMap["extension"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected extension map in workspace.info, got %T", infoMap["extension"])
+	}
+	if extMap["app_version"] != "0.8.0" || extMap["last_seen_version"] != "0.7.4" || extMap["update_available"] != true {
+		t.Fatalf("unexpected workspace.info extension metadata: %+v", extMap)
+	}
+	if extMap["download_path"] != "/api/pulse/extension.zip" || extMap["install_dir"] != "~/.pocketcontext/extensions/pocketcontext-pulse" {
+		t.Fatalf("unexpected download_path/install_dir: %+v", extMap)
+	}
+}
+
+func TestExtensionBundleDownloadRouteAuthAndPayload(t *testing.T) {
+	_, mux, _ := newExtensionTestApp(t)
+
+	origVersion := buildinfo.Version
+	origReader := readEmbeddedExtensionZipFunc
+	t.Cleanup(func() {
+		buildinfo.Version = origVersion
+		readEmbeddedExtensionZipFunc = origReader
+	})
+	buildinfo.Version = "0.8.0"
+
+	// 1. Unauthenticated request must return 401.
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/pulse/extension.zip", nil)
+	unauthRec := httptest.NewRecorder()
+	mux.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated extension.zip GET, got %d", unauthRec.Code)
+	}
+
+	// 2. When embedded zip is absent, authenticated request returns 404 JSON.
+	readEmbeddedExtensionZipFunc = func() ([]byte, string, bool) { return nil, "", false }
+	missReq := httptest.NewRequest(http.MethodGet, "/api/pulse/extension.zip", nil)
+	missReq.Header.Set("X-Test-Auth", "owner")
+	missRec := httptest.NewRecorder()
+	mux.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when embedded extension zip is absent, got %d: %s", missRec.Code, missRec.Body.String())
+	}
+
+	// 3. When embedded zip is present, authenticated request returns 200 valid ZIP with SHA header.
+	fakeZip, fakeSHA := makeFakeExtensionZip(t, "0.8.0")
+	readEmbeddedExtensionZipFunc = func() ([]byte, string, bool) { return fakeZip, fakeSHA, true }
+	okReq := httptest.NewRequest(http.MethodGet, "/api/pulse/extension.zip", nil)
+	okReq.Header.Set("X-Test-Auth", "owner")
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated extension.zip GET, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	if ct := okRec.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("expected Content-Type application/zip, got %q", ct)
+	}
+	if cc := okRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", cc)
+	}
+	if sha := okRec.Header().Get("X-Extension-SHA256"); sha != fakeSHA {
+		t.Fatalf("expected X-Extension-SHA256 %q, got %q", fakeSHA, sha)
+	}
+	if cd := okRec.Header().Get("Content-Disposition"); !strings.Contains(cd, "pocketcontext-pulse-extension-v0.8.0.zip") {
+		t.Fatalf("unexpected Content-Disposition %q", cd)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(okRec.Body.Bytes()), int64(okRec.Body.Len()))
+	if err != nil {
+		t.Fatalf("response is not a valid zip: %v", err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "manifest.json" {
+		t.Fatalf("unexpected zip entries: %d", len(zr.File))
+	}
+}

@@ -8,6 +8,7 @@ version="${DROP_VERSION:-}"
 revision="${DROP_COMMIT:-}"
 output_path="${DROP_OUTPUT:-drop/build/pocketcontext-pulse-drop-linux-amd64}"
 skip_ui="${SKIP_UI:-0}"
+skip_ext="${SKIP_EXT:-0}"
 dev_mode="${DROP_DEV_BUILD:-0}"
 
 while [[ $# -gt 0 ]]; do
@@ -16,8 +17,9 @@ while [[ $# -gt 0 ]]; do
     --commit) revision="$2"; shift 2 ;;
     --output) output_path="$2"; shift 2 ;;
     --skip-ui) skip_ui=1; shift ;;
+    --skip-ext) skip_ext=1; shift ;;
     --dev) dev_mode=1; shift ;;
-    *) echo "usage: drop/build.sh [--version X.Y.Z] [--commit SHA] [--output PATH] [--skip-ui] [--dev]" >&2; exit 2 ;;
+    *) echo "usage: drop/build.sh [--version X.Y.Z] [--commit SHA] [--output PATH] [--skip-ui] [--skip-ext] [--dev]" >&2; exit 2 ;;
   esac
 done
 
@@ -55,6 +57,13 @@ fi
 
 if [[ "$skip_ui" != "1" || ! -f ui/dist/index.html ]]; then
   VITE_DROP_WORKSPACE=1 make ui
+fi
+
+if [[ "$skip_ext" != "1" || ! -s extension/bundle/extension.zip ]]; then
+  if [[ ! -d extension/node_modules ]]; then
+    (cd extension && pnpm install --frozen-lockfile)
+  fi
+  (cd extension && EXTENSION_VERSION="$version" pnpm build)
 fi
 
 tags="$(cat build-tags.txt),pulse_drop"

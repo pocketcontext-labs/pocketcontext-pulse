@@ -1,5 +1,5 @@
 import PocketBase, { BaseAuthStore, LocalAuthStore, type RecordAuthResponse } from "pocketbase";
-import { retryReadFetch } from "./kit";
+import { retryReadFetch, type ExtensionSetupInfo } from "./kit";
 
 export const sessionKey = "pocketcontext.pulse.reader.auth";
 export const ACCOUNT_EMAIL = "account@local.invalid";
@@ -587,6 +587,27 @@ export interface PortableRestoreResult {
   tables: Record<string, number>;
 }
 
+export interface WorkspaceInfo {
+  app?: string;
+  display_name?: string;
+  version?: string;
+  commit?: string;
+  drop_domain?: string;
+  drop_app_manage_url?: string;
+  drop_app_support_url?: string;
+  mcp_redirect_exceptions?: string[];
+  counts?: Record<string, number>;
+  read_ops?: string[];
+  write_ops?: string[];
+  extension?: ExtensionSetupInfo;
+  portable_backup?: {
+    format: string;
+    backup_path: string;
+    restore_path: string;
+    max_bytes: number;
+  };
+}
+
 export function errorMessage(err: unknown): string {
   if (err && typeof err === "object") {
     const e = err as { response?: { message?: string }; message?: string };
@@ -721,6 +742,43 @@ export const api = {
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  },
+  async downloadExtensionZip(filename?: string): Promise<void> {
+    const token = pb.authStore.token;
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = token;
+    }
+    const res = await fetch("/api/pulse/extension.zip", {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+    });
+    if (!res.ok) {
+      let msg = `Extension download failed (${res.status})`;
+      try {
+        const body = (await res.json()) as { message?: string };
+        if (body?.message) msg = body.message;
+      } catch {
+        // ignore non-JSON body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
+    const outName = match?.[1]?.trim() || filename?.trim() || "pocketcontext-pulse-extension.zip";
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = outName;
       document.body.appendChild(a);
       a.click();
       a.remove();

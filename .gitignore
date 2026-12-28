@@ -3,6 +3,7 @@ drop/build/
 ui/dist/
 ui/node_modules/
 extension/dist/
+extension/bundle/*.zip
 extension/node_modules/
 internal/dropsupervisor/assets/litestream-linux-amd64.gz
 *.db
