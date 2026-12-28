@@ -1,6 +1,14 @@
 // Pure state definitions, URL safety validators, and rate-limit circuit breakers
 // for the opt-in PocketContext Pulse Autopilot (simple ON/OFF).
 
+import {
+  shouldSkipUnchangedThread,
+  type LiveThreadSummary,
+  type TrackedThreadWatermark,
+} from "./kit";
+
+export { shouldSkipUnchangedThread, type LiveThreadSummary, type TrackedThreadWatermark };
+
 export type EnrichmentKind = "profiles" | "conversations" | "posts" | "organizations" | "follows";
 
 export const ALL_ENRICHMENT_KINDS: EnrichmentKind[] = [

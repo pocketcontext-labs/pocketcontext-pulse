@@ -12,6 +12,10 @@ for (const sz of [16, 48, 128]) {
   cpSync(src, `dist/icons/icon${sz}.png`);
 }
 
+const devDefine = {
+  "process.env.DEV_HOT_RELOAD": JSON.stringify(process.env.DEV_HOT_RELOAD === "1" ? "1" : "0"),
+};
+
 // Build content scripts as IIFE so they never leak globals into LinkedIn's window.
 await esbuild.build({
   entryPoints: {
@@ -22,8 +26,9 @@ await esbuild.build({
   format: "iife",
   target: "chrome120",
   outdir: "dist",
-  minify: false,
+  minifySyntax: true,
   sourcemap: false,
+  define: devDefine,
 });
 
 // Build service worker and popup as ESM modules.
@@ -36,8 +41,9 @@ await esbuild.build({
   format: "esm",
   target: "chrome120",
   outdir: "dist",
-  minify: false,
+  minifySyntax: true,
   sourcemap: false,
+  define: devDefine,
 });
 
 cpSync("manifest.json", "dist/manifest.json");

@@ -75,6 +75,7 @@ import {
   type TrackedPostDetail,
   type TrackedPostRow,
 } from "./api";
+import { dataUriToBlobUrl } from "./kit";
 import Brand from "./Brand";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
@@ -746,47 +747,6 @@ function avatarToneFor(seed: string): string {
     h = (h * 31 + seed.charCodeAt(i)) >>> 0;
   }
   return AVATAR_TONES[h % AVATAR_TONES.length];
-}
-
-const blobAvatarCache = new Map<string, string>();
-const MAX_BLOB_AVATAR_CACHE = 600;
-
-/**
- * Converts a stored `data:image/*;base64,...` URI into a cached same-origin
- * `blob:` ObjectURL so avatars comply strictly with PocketContext Drop's
- * `img-src 'self' blob:` CSP (which intentionally disallows `data:` images)
- * without triggering extra per-avatar HTTP requests.
- */
-function dataUriToBlobUrl(dataUri?: string): string {
-  if (!dataUri || !dataUri.startsWith("data:image/")) return "";
-  const cached = blobAvatarCache.get(dataUri);
-  if (cached) return cached;
-  const comma = dataUri.indexOf(",");
-  if (comma === -1) return "";
-  const header = dataUri.slice(5, comma); // e.g. "image/webp;base64"
-  if (!header.endsWith(";base64")) return "";
-  const mime = header.slice(0, -";base64".length).toLowerCase();
-  if (mime !== "image/webp" && mime !== "image/jpeg" && mime !== "image/png") return "";
-  try {
-    const bin = atob(dataUri.slice(comma + 1));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    if (blobAvatarCache.size >= MAX_BLOB_AVATAR_CACHE) {
-      const oldestKey = blobAvatarCache.keys().next().value;
-      if (oldestKey) {
-        const oldestUrl = blobAvatarCache.get(oldestKey);
-        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
-        blobAvatarCache.delete(oldestKey);
-      }
-    }
-    blobAvatarCache.set(dataUri, url);
-    return url;
-  } catch {
-    return "";
-  }
 }
 
 function ProfileAvatar({

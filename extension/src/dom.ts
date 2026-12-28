@@ -5,6 +5,11 @@
 // and people cards, merging with the Flight slug -> member_urn identity cache.
 
 import {
+  extractCleanTextWithEmoji,
+  parseLocaleNumericDate,
+  stripLeakedIconTokens,
+} from "./kit";
+import {
   decodeSnowflakeTime,
   lookupProfileIdentity,
   parseRoleFromHeadline,
@@ -196,6 +201,17 @@ export function parseConnectedOnText(raw: string): { iso: string; precision: str
       }
     }
   }
+  // Numeric slash/dot dates (e.g. "Connected on 12/20/2026" or "Collegamento creato il 20/12/2026")
+  const numEn = /connected on\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})/i.exec(s);
+  if (numEn) {
+    const d = parseLocaleNumericDate(numEn[1], "MDY");
+    if (d) return { iso: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString(), precision: "day" };
+  }
+  const numIt = /(?:collegamento creato il|connesso il)\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})/i.exec(s);
+  if (numIt) {
+    const d = parseLocaleNumericDate(numIt[1], "DMY");
+    if (d) return { iso: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString(), precision: "day" };
+  }
   return { iso: "", precision: "" };
 }
 
@@ -222,13 +238,27 @@ export function parseConnectionDegree(text: string): string {
 }
 
 function getElementText(el: Element): string {
+  // In real DOM environments, when `el` is a leaf/inline block (no nested block
+  // containers) containing emoji <img> or <svg> icons, use extractCleanTextWithEmoji
+  // so unicode emojis are preserved and <svg><title> tokens never leak into text.
+  const maybeNode = el as unknown as { nodeType?: number; childNodes?: ArrayLike<Node> };
+  if (
+    maybeNode.nodeType === 1 &&
+    maybeNode.childNodes &&
+    typeof el.querySelector === "function" &&
+    !el.querySelector("div, p, li, section, article, ul, ol, tr, td") &&
+    el.querySelector("svg, img")
+  ) {
+    const clean = extractCleanTextWithEmoji(el);
+    if (clean) return clean;
+  }
   // Prefer innerText in real browsers (respects visual line breaks & hidden elements),
   // fall back to textContent in lightweight DOM environments/tests.
   const htmlEl = el as HTMLElement;
   if (typeof htmlEl.innerText === "string" && htmlEl.innerText.trim().length > 0) {
-    return htmlEl.innerText;
+    return stripLeakedIconTokens(htmlEl.innerText);
   }
-  return el.textContent || "";
+  return stripLeakedIconTokens(el.textContent || "");
 }
 
 function getCleanLines(el: Element, maxLines = 120): string[] {

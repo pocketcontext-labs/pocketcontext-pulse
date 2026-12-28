@@ -91,6 +91,10 @@ func init() {
 		return nil
 	}, "1810902000_catchup_events.js")
 
+	core.AppMigrations.Register(migrate1810902100MirrorTextLimits, func(app core.App) error {
+		return nil
+	}, "1810902100_mirror_text_limits.js")
+
 	core.AppMigrations.Register(migrate1810901200HealCommentThreads, func(app core.App) error {
 		return nil
 	}, "1810901200_heal_comment_threads.js")
@@ -1851,4 +1855,18 @@ func migrate1810902000CatchupEvents(app core.App) error {
 	c.AddIndex("idx_catchup_events_profile", false, "profile_id", "")
 	c.AddIndex("idx_catchup_events_last_seen", false, "last_seen_at", "")
 	return app.Save(c)
+}
+
+// migrate1810902100MirrorTextLimits ensures all large text / JSON columns
+// satisfy pocketcontext-core/mirror.CheckTextFieldLimits (>= 16384).
+func migrate1810902100MirrorTextLimits(app core.App) error {
+	col, err := app.FindCollectionByNameOrId("profile_experiences")
+	if err != nil || col == nil {
+		return nil
+	}
+	if tf, ok := col.Fields.GetByName("skills_json").(*core.TextField); ok && tf != nil && tf.Max < 32768 {
+		tf.Max = 32768
+		return app.Save(col)
+	}
+	return nil
 }

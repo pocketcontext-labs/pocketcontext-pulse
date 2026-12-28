@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/dropfiles"
 )
 
@@ -132,8 +133,7 @@ func fromEnvironment() (*service, error) {
 		}
 	}
 	target := &url.URL{Scheme: "http", Host: s.backend}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.IdleConnTimeout = 30 * time.Second
+	tr := mirror.NewLoopbackProxyTransport()
 	s.proxyTransport = tr
 	s.proxy = &httputil.ReverseProxy{Transport: tr, ErrorHandler: proxyError, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target)

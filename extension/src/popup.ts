@@ -1,5 +1,13 @@
 import type { AutopilotConfig, AutopilotState, EnrichmentKind } from "./autopilot";
 import type { LastTrackedPost, PulseConfig, PulseDiagnostics, PulseStats } from "./background";
+import { derivePopupControls, safeRuntimeMessage } from "./kit";
+
+function sendRuntime<TResp = Record<string, unknown> | null>(
+  message: unknown,
+  fallback: TResp = null as TResp,
+): Promise<TResp> {
+  return safeRuntimeMessage<TResp>(chrome.runtime, message, fallback);
+}
 
 const enabledToggle = document.getElementById("enabledToggle") as HTMLInputElement;
 const enabledLabel = document.getElementById("enabledLabel") as HTMLSpanElement;
@@ -189,12 +197,20 @@ function renderState(res: {
   pcTrackBtn.disabled = !configured;
 
   const isSyncing = Boolean(res.syncing) || manualSyncInFlight;
-  syncBtn.disabled = !configured || isSyncing;
+  const popupControls = derivePopupControls({
+    active: res.config.enabled,
+    autopilotRunning: res.autopilotState?.status === "running",
+    skipUnchanged: false,
+    queuedCount: res.queueLength,
+    syncingNow: isSyncing,
+    lastError: res.stats.lastError || "",
+  });
+  syncBtn.disabled = !configured || popupControls.syncButtonDisabled;
   syncBtn.textContent = isSyncing
     ? res.queueLength > 0
       ? `Syncing (${res.queueLength} left)…`
-      : "Syncing…"
-    : "Sync now";
+      : popupControls.syncButtonLabel
+    : popupControls.syncButtonLabel;
 
   if (isSyncing && syncPollTimer === null) {
     syncPollTimer = setInterval(() => {
@@ -214,7 +230,7 @@ function renderState(res: {
         ? `Pushing queue to Pulse (${res.queueLength} remaining)… New captures paused until 0.`
         : "Finishing sync to Pulse…",
     );
-  } else if (res.stats.lastError) {
+  } else if (popupControls.showErrorBanner) {
     setStatus("err", res.stats.lastError);
   } else if (!res.config.enabled) {
     setStatus("info", "Capture paused. Toggle Active to resume.");
@@ -224,12 +240,12 @@ function renderState(res: {
 }
 
 async function refresh() {
-  const res = await chrome.runtime.sendMessage({ type: "PULSE_GET_STATE" });
+  const res = await sendRuntime<Parameters<typeof renderState>[0] | null>({ type: "PULSE_GET_STATE" }, null);
   if (res) renderState(res);
 }
 
 enabledToggle.addEventListener("change", async () => {
-  await chrome.runtime.sendMessage({
+  await sendRuntime({
     type: "PULSE_SET_CONFIG",
     config: { enabled: enabledToggle.checked },
   });
@@ -247,7 +263,7 @@ settingsBackBtn.addEventListener("click", () => {
 saveBtn.addEventListener("click", async () => {
   const url = serverUrl.value.trim().replace(/\/+$/, "");
   const token = ingestToken.value.trim();
-  await chrome.runtime.sendMessage({
+  await sendRuntime({
     type: "PULSE_SET_CONFIG",
     config: { serverUrl: url, ingestToken: token },
   });
@@ -258,10 +274,10 @@ saveBtn.addEventListener("click", async () => {
 
 async function runConnectionTest() {
   setStatus("info", "Testing connection (waking Drop if sleeping)…");
-  const res = await chrome.runtime.sendMessage({ type: "PULSE_PING" });
+  const res = await sendRuntime<{ ok?: boolean; label?: string; error?: string } | null>({ type: "PULSE_PING" }, null);
   if (res?.ok) {
     setStatus("ok", `Connected to Pulse (${res.label || "OK"}).`);
-    await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" });
+    await sendRuntime({ type: "PULSE_AUTOPILOT_REFRESH" });
     await refresh();
   } else {
     setStatus("err", res?.error || "Connection failed.");
@@ -283,12 +299,12 @@ syncBtn.addEventListener("click", async () => {
     }, 500);
   }
   try {
-    const res = await chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" });
+    const res = await sendRuntime<{ ok?: boolean; batches?: number; upserted?: number; remaining?: number; error?: string } | null>({ type: "PULSE_FLUSH_NOW" }, null);
     manualSyncInFlight = false;
     await refresh();
     if (res?.ok) {
-      const batchTxt = res.batches > 1 ? ` in ${res.batches} batches` : "";
-      setStatus("ok", `Synced${batchTxt}! Upserted ${res.upserted} records (${res.remaining} remaining).`);
+      const batchTxt = (res.batches ?? 0) > 1 ? ` in ${res.batches} batches` : "";
+      setStatus("ok", `Synced${batchTxt}! Upserted ${res.upserted ?? 0} records (${res.remaining ?? 0} remaining).`);
     } else {
       setStatus("err", res?.error || "Sync failed.");
     }
@@ -326,7 +342,7 @@ for (const kind of Object.keys(kindInputs) as EnrichmentKind[]) {
       }),
       [kind]: kindInputs[kind].checked,
     };
-    await chrome.runtime.sendMessage({
+    await sendRuntime({
       type: "PULSE_AUTOPILOT_SET_CONFIG",
       config: { kinds: nextKinds },
     });
@@ -335,18 +351,18 @@ for (const kind of Object.keys(kindInputs) as EnrichmentKind[]) {
 }
 
 apMissingAvatarsToggle.addEventListener("change", async () => {
-  await chrome.runtime.sendMessage({
+  await sendRuntime({
     type: "PULSE_AUTOPILOT_SET_CONFIG",
     config: { includeMissingAvatars: apMissingAvatarsToggle.checked },
   });
-  await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" });
+  await sendRuntime({ type: "PULSE_AUTOPILOT_REFRESH" });
   await refresh();
 });
 
 apStartBtn.addEventListener("click", async () => {
   apMessage.textContent = "Loading enrichment queue…";
   apMessage.className = "ap-msg";
-  const res = await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_START" });
+  const res = await sendRuntime<{ ok?: boolean; error?: string } | null>({ type: "PULSE_AUTOPILOT_START" }, null);
   if (!res?.ok && res?.error) {
     apMessage.textContent = res.error;
     apMessage.className = "ap-msg err";
@@ -355,12 +371,12 @@ apStartBtn.addEventListener("click", async () => {
 });
 
 apStopBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_STOP" });
+  await sendRuntime({ type: "PULSE_AUTOPILOT_STOP" });
   await refresh();
 });
 
 async function refreshPostCollector() {
-  const res = (await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_STATUS" })) as {
+  const res = await sendRuntime<{
     ok?: boolean;
     isPostPage?: boolean;
     isCreatorPosts?: boolean;
@@ -372,7 +388,7 @@ async function refreshPostCollector() {
     expanded?: number;
     maxExpansions?: number;
     message?: string;
-  } | null;
+  } | null>({ type: "PULSE_COLLECT_COMMENTS_STATUS" }, null);
   if (
     !res ||
     (!res.isPostPage &&
@@ -440,11 +456,11 @@ pcTrackBtn.addEventListener("click", async () => {
   pcTrackBtn.disabled = true;
   pcMessage.textContent = "Adding post to Pulse Tracked Posts…";
   pcMessage.className = "ap-msg";
-  const res = (await chrome.runtime.sendMessage({ type: "PULSE_TRACK_CURRENT_POST" })) as {
+  const res = await sendRuntime<{
     ok?: boolean;
     tracked?: LastTrackedPost;
     error?: string;
-  } | null;
+  } | null>({ type: "PULSE_TRACK_CURRENT_POST" }, null);
   pcTrackBtn.disabled = false;
   if (res?.ok && res.tracked) {
     pcBadge.textContent = "Tracked ✓";
@@ -454,7 +470,7 @@ pcTrackBtn.addEventListener("click", async () => {
       pcOpenPulseLink.href = res.tracked.pulseUrl;
       pcOpenPulseLink.hidden = false;
     }
-    await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START", maxExpansions: 60 });
+    await sendRuntime({ type: "PULSE_COLLECT_COMMENTS_START", maxExpansions: 60 });
     await refreshPostCollector();
     await refresh();
   } else {
@@ -465,12 +481,12 @@ pcTrackBtn.addEventListener("click", async () => {
 
 pcStartBtn.addEventListener("click", async () => {
   pcMessage.textContent = "Starting automatic capture…";
-  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START" });
+  await sendRuntime({ type: "PULSE_COLLECT_COMMENTS_START" });
   await refreshPostCollector();
 });
 
 pcStopBtn.addEventListener("click", async () => {
-  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_STOP" });
+  await sendRuntime({ type: "PULSE_COLLECT_COMMENTS_STOP" });
   await refreshPostCollector();
 });
 
@@ -513,6 +529,6 @@ void refreshPostCollector();
 void refresh().then(() => {
   // Opportunistically fetch fresh missing-item counts when popup opens and server is configured.
   if (serverUrl.value.trim() && ingestToken.value.trim()) {
-    void chrome.runtime.sendMessage({ type: "PULSE_AUTOPILOT_REFRESH" }).then(() => refresh());
+    void sendRuntime({ type: "PULSE_AUTOPILOT_REFRESH" }).then(() => refresh());
   }
 });

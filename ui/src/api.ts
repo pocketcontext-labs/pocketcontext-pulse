@@ -1,4 +1,5 @@
 import PocketBase, { BaseAuthStore, LocalAuthStore, type RecordAuthResponse } from "pocketbase";
+import { retryReadFetch } from "./kit";
 
 export const sessionKey = "pocketcontext.pulse.reader.auth";
 export const ACCOUNT_EMAIL = "account@local.invalid";
@@ -602,7 +603,7 @@ export const api = {
   async loginMode(): Promise<AuthModeInfo> {
     const res = await pb.send<{ mode?: string; identitySignIn?: boolean; codeOnly?: boolean }>(
       "/api/bundle/auth-mode",
-      { method: "GET" },
+      { method: "GET", fetch: (url, config) => retryReadFetch(url, config) },
     );
     return {
       mode: res.mode === "email" ? "email" : "password",
@@ -649,7 +650,9 @@ export const api = {
   async read<T = unknown>(op: string, input: Record<string, unknown> = {}): Promise<T> {
     return pb.send<T>("/api/pulse/read", {
       method: "POST",
+      headers: { "X-PC-Idempotent-Read": "1" },
       body: { op, input },
+      fetch: (url, config) => retryReadFetch(url, config),
     });
   },
   async write<T = unknown>(op: string, input: Record<string, unknown> = {}): Promise<T> {
@@ -672,7 +675,9 @@ export const api = {
   async search(index: string, query: string, limit = 25): Promise<SearchResponse> {
     return pb.send<SearchResponse>("/api/context/search", {
       method: "POST",
+      headers: { "X-PC-Idempotent-Read": "1" },
       body: { index, query, limit },
+      fetch: (url, config) => retryReadFetch(url, config),
     });
   },
 };

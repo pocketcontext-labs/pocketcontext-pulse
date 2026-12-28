@@ -4,6 +4,7 @@
 // and popup state API.
 
 import { classifySurface, type CapturedVoyagerItem, type PulsePageDiag } from "./filter";
+import { startDevHotReloadPolling } from "./kit";
 import {
   defaultAutopilotConfig,
   defaultAutopilotState,
@@ -2053,3 +2054,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!/^https:\/\/([^/]+\.)?linkedin\.com\//i.test(url)) return;
   void checkAndTriggerPendingSync(tabId, url);
 });
+
+if (process.env.DEV_HOT_RELOAD === "1") {
+  startDevHotReloadPolling(
+    { bridgeUrl: "http://127.0.0.1:18999" },
+    { reloadExtension: () => chrome.runtime.reload() },
+  );
+}

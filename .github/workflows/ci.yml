@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: UI — install, typecheck, test, build
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+      - name: Extension — install, typecheck, test, build
+        working-directory: extension
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+      - name: Go — vet and test
+        run: |
+          CGO_ENABLED=1 go vet -tags "$(cat build-tags.txt)" ./...
+          CGO_ENABLED=1 go test -tags "$(cat build-tags.txt)" ./...
+          CGO_ENABLED=1 go test -tags "$(cat build-tags.txt),pulse_drop" ./internal/dropsupervisor ./internal/appconfig ./internal/pulseruntime

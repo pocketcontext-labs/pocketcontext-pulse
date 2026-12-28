@@ -1,10 +1,6 @@
 package pulseruntime
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -12,6 +8,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 )
 
 const (
@@ -20,8 +17,7 @@ const (
 )
 
 func hashIngestToken(plain string) string {
-	sum := sha256.Sum256([]byte(plain))
-	return hex.EncodeToString(sum[:])
+	return mirror.HashIngestToken(plain)
 }
 
 // CreateIngestToken mints a revocable write-only ingest token for the Chrome extension.
@@ -34,14 +30,10 @@ func CreateIngestToken(app core.App, label string) (plain string, meta IngestTok
 	if len(label) > 80 {
 		return "", IngestTokenMeta{}, badRequest("token label must be at most 80 characters")
 	}
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
+	plain, prefix, hash, err := mirror.GenerateIngestToken(ingestTokenPrefix)
+	if err != nil {
 		return "", IngestTokenMeta{}, err
 	}
-	secretHex := hex.EncodeToString(raw)
-	plain = ingestTokenPrefix + secretHex
-	prefix := ingestTokenPrefix + secretHex[:8]
-	hash := hashIngestToken(plain)
 
 	col, err := app.FindCollectionByNameOrId("ingest_tokens")
 	if err != nil {
@@ -125,7 +117,7 @@ func ValidateIngestToken(app core.App, rawToken string) (*IngestTokenMeta, bool)
 		return nil, false
 	}
 	gotHash := rec.GetString("token_hash")
-	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(wantHash)) != 1 {
+	if !mirror.VerifyIngestTokenHash(token, gotHash) {
 		return nil, false
 	}
 	if rec.GetString("revoked_at") != "" {

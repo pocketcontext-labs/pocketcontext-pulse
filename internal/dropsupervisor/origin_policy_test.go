@@ -7,6 +7,9 @@ import (
 )
 
 func TestRewriteExtensionIngestOrigin(t *testing.T) {
+	if err := pulseExtensionOriginPolicy.Validate(); err != nil {
+		t.Fatalf("pulseExtensionOriginPolicy.Validate() failed: %v", err)
+	}
 	t.Run("allows chrome-extension origin on POST /api/ingest/batch with ingest token and strips ambient creds", func(t *testing.T) {
 		in := httptest.NewRequest(http.MethodPost, "https://pulse.example/api/ingest/batch", nil)
 		in.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")

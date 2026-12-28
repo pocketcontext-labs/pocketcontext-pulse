@@ -10,8 +10,10 @@
   },
   "devDependencies": {
     "@types/chrome": "^0.0.320",
-    "esbuild": "^0.25.4",
+    "@types/node": "^24.19.2",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.8.3",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }
