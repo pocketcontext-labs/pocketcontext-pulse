@@ -318,3 +318,43 @@ func TestValidateIngestTokenThrottlesLastUsedAtWrites(t *testing.T) {
 		t.Fatalf("expected stale last_used_at %q to be refreshed", stale)
 	}
 }
+
+func TestIngestHandlesCaseInsensitiveNaturalKeyCollisions(t *testing.T) {
+	app, _ := newTestApp(t)
+
+	// Seed a legacy profile whose natural_key differs only by casing from the canonical URN/slug
+	// (causing a different RecordID hash while colliding on SQLite's COLLATE NOCASE unique index).
+	profCol, err := app.FindCollectionByNameOrId("profiles")
+	if err != nil {
+		t.Fatalf("FindCollectionByNameOrId profiles: %v", err)
+	}
+	legacy := core.NewRecord(profCol)
+	legacy.Id = RecordID("profiles", "urn:li:fsd_profile:acoaabtestcase1234567890")
+	legacy.Set("natural_key", "urn:li:fsd_profile:acoaabtestcase1234567890")
+	legacy.Set("full_name", "Legacy Case User")
+	legacy.Set("detail_level", "ref")
+	legacy.Set("detail_rank", 1)
+	if err := app.Save(legacy); err != nil {
+		t.Fatalf("save legacy profile: %v", err)
+	}
+
+	res, err := IngestBatch(app, IngestBatchRequest{
+		Source:  "extension",
+		Surface: "profile",
+		Profiles: []ProfileInput{
+			{
+				MemberURN:   "urn:li:fsd_profile:ACoAABTestCase1234567890",
+				PublicID:    "legacy-case-user",
+				FullName:    "Legacy Case User",
+				Headline:    "Founder at TestCo",
+				DetailLevel: "full",
+			},
+		},
+	}, "extension")
+	if err != nil {
+		t.Fatalf("IngestBatch failed on case-insensitive natural_key collision: %v", err)
+	}
+	if res.Counts["profiles"] != 1 {
+		t.Fatalf("expected 1 profile upserted, got %+v", res.Counts)
+	}
+}

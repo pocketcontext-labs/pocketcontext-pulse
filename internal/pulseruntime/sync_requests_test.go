@@ -89,4 +89,71 @@ func TestSyncRequestsLifecycleAndAuth(t *testing.T) {
 	if !ok || matchedPost == nil || matchedPost.Kind != "post" {
 		t.Fatalf("expected snowflake post redirect match, got ok=%v req=%+v", ok, matchedPost)
 	}
+
+	// 6. Company search & multi-step resource plan sanitization + matching.
+	srPlan, err := CreateSyncRequestWithPlan(
+		"https://www.linkedin.com/search/results/companies/?keywords=AppsFlyer&origin=GLOBAL",
+		"company_search",
+		"AppsFlyer",
+		[]SyncStep{
+			{URL: "https://www.linkedin.com/search/results/companies/?keywords=AppsFlyer", Kind: "company_search", Label: "AppsFlyer"},
+			{URL: "https://www.linkedin.com/in/nir-rubinstein/", Kind: "profile", Label: "Nir Rubinstein"},
+			{URL: "https://www.linkedin.com/in/nir-rubinstein/details/experience/", Kind: "experience", Label: "Nir Rubinstein (Experience)"},
+			{URL: "https://www.linkedin.com/checkpoint/challenge/", Kind: "profile", Label: "blocked"},
+			{URL: "https://evil.example/in/bob/", Kind: "profile", Label: "external"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("CreateSyncRequestWithPlan failed: %v", err)
+	}
+	if srPlan.URL != "https://www.linkedin.com/search/results/companies/?keywords=AppsFlyer" {
+		t.Fatalf("expected preserved keywords on company search URL, got %q", srPlan.URL)
+	}
+	if len(srPlan.Steps) != 3 {
+		t.Fatalf("expected 3 safe sanitized steps (blocked/external dropped), got %d: %+v", len(srPlan.Steps), srPlan.Steps)
+	}
+	matchedComp, ok := MatchSyncRequest("https://www.linkedin.com/search/results/companies/?keywords=AppsFlyer&sid=xyz", true)
+	if !ok || matchedComp == nil || matchedComp.Kind != "company_search" || len(matchedComp.Steps) != 3 {
+		t.Fatalf("expected company search multi-step match, got ok=%v req=%+v", ok, matchedComp)
+	}
+
+	// 7. Company /about/ matches /company/<slug>/ redirect but does not collide with /posts/.
+	if _, err := CreateSyncRequest("https://www.linkedin.com/company/appsflyer/about/", "company"); err != nil {
+		t.Fatalf("CreateSyncRequest company about failed: %v", err)
+	}
+	if _, ok := MatchSyncRequest("https://www.linkedin.com/company/appsflyer/posts/", false); ok {
+		t.Fatalf("company about sync should not match /posts/")
+	}
+	if matchedAbout, ok := MatchSyncRequest("https://www.linkedin.com/company/appsflyer/", true); !ok || matchedAbout.Kind != "company" {
+		t.Fatalf("expected company about to match company base redirect, got ok=%v req=%+v", ok, matchedAbout)
+	}
+
+	// 8. GET /api/ingest/sync-requests?known=connections returns already-synced public_id slugs.
+	if _, err := IngestBatch(app, IngestBatchRequest{
+		Source:  "extension",
+		Surface: "connections",
+		Connections: []ConnectionInput{
+			{ProfilePublicID: "Ada-Lovelace", ProfileName: "Ada Lovelace", Status: "connected"},
+		},
+	}, "extension"); err != nil {
+		t.Fatalf("IngestBatch connection failed: %v", err)
+	}
+	knownReq := httptest.NewRequest(http.MethodGet, "/api/ingest/sync-requests?known=connections", nil)
+	knownReq.Header.Set("X-Pulse-Ingest-Token", plainToken)
+	knownRec := httptest.NewRecorder()
+	mux.ServeHTTP(knownRec, knownReq)
+	if knownRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for known=connections, got %d: %s", knownRec.Code, knownRec.Body.String())
+	}
+	var knownResp struct {
+		Kind  string   `json:"kind"`
+		Total int      `json:"total"`
+		Slugs []string `json:"slugs"`
+	}
+	if err := json.Unmarshal(knownRec.Body.Bytes(), &knownResp); err != nil {
+		t.Fatalf("unmarshal known response: %v", err)
+	}
+	if knownResp.Kind != "connections" || knownResp.Total != 1 || len(knownResp.Slugs) != 1 || knownResp.Slugs[0] != "ada-lovelace" {
+		t.Fatalf("unexpected known=connections response: %+v", knownResp)
+	}
 }

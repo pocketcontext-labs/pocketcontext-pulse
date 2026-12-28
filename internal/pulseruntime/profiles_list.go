@@ -967,7 +967,6 @@ type enrichedNotificationRow struct {
 	TargetTrackedID string `db:"-" json:"target_tracked_id,omitempty"`
 	OccurredAt      string `db:"occurred_at" json:"occurred_at"`
 	LastSeenAt      string `db:"last_seen_at" json:"last_seen_at"`
-	IsRead          bool   `db:"is_read" json:"is_read"`
 }
 
 var (
@@ -1036,8 +1035,7 @@ func listNotificationsEnriched(app core.App, input map[string]any, limit, offset
 		COALESCE(n.text, '') AS text,
 		COALESCE(n.target_url, '') AS target_url,
 		COALESCE(n.occurred_at, '') AS occurred_at,
-		COALESCE(n.last_seen_at, '') AS last_seen_at,
-		COALESCE(n.is_read, 0) AS is_read
+		COALESCE(n.last_seen_at, '') AS last_seen_at
 		FROM notifications n
 		LEFT JOIN profiles p ON p.id = n.actor_profile_id` +
 		whereSQL +

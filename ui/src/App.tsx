@@ -46,6 +46,8 @@ import {
 import {
   api,
   errorMessage,
+  type CatchupEventRow,
+  type CatchupSummary,
   type CommentRecord,
   type ConnectionRow,
   type ConnectionsSummary,
@@ -67,13 +69,14 @@ import {
   type ProfileExperienceRow,
   type ProfileRecord,
   type ProfileSuggestion,
+  type GlobalSearchResponse,
   type ProfilesSummary,
-  type SearchResultItem,
   type ThreadedComment,
   type TrackedPostDetail,
   type TrackedPostRow,
 } from "./api";
 import Brand from "./Brand";
+import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
 import { helpContent, guideTopicFromHash, type HelpTopic } from "./helpContent";
 import { showAllHelp } from "./helpPrefs";
@@ -84,8 +87,10 @@ import { useColorScheme } from "./theme";
 
 type Tab =
   | "overview"
+  | "search"
   | "profiles"
   | "connections"
+  | "catch-up"
   | "followers"
   | "following"
   | "companies"
@@ -102,8 +107,10 @@ function tabFromHash(hash: string): Tab {
   const clean = hash.replace(/^#\/?/, "").split("?")[0];
   const head = clean.split("/")[0];
   switch (head) {
+    case "search":
     case "profiles":
     case "connections":
+    case "catch-up":
     case "followers":
     case "following":
     case "companies":
@@ -123,8 +130,10 @@ function tabFromHash(hash: string): Tab {
 
 const TAB_HELP_TOPIC: Record<Tab, HelpTopic | null> = {
   overview: "overview",
+  search: "search",
   profiles: "profiles",
   connections: "connections",
+  "catch-up": "catch_up",
   followers: "followers",
   following: "following",
   companies: "companies",
@@ -405,6 +414,120 @@ function profileExperienceLinkedInUrl(profileUrl?: string, publicId?: string): s
     return `https://www.linkedin.com/in/${encodeURIComponent(slug)}/details/experience/`;
   }
   return "";
+}
+
+interface SyncPlanStepInput {
+  url: string;
+  kind: string;
+  label?: string;
+}
+
+function companyLinkedInTarget(org: { org_url?: string; slug?: string; name?: string }): {
+  baseUrl: string;
+  aboutUrl: string;
+  postsUrl: string;
+  updateUrl: string;
+  updateKind: "company" | "company_search";
+  isSearchFallback: boolean;
+} {
+  const raw = resolveLinkedInUrl(org.org_url);
+  if (raw) {
+    try {
+      const u = new URL(raw);
+      const m = /^\/(company|school)\/([^/?#]+)/i.exec(u.pathname);
+      if (m && m[2]) {
+        const base = `https://www.linkedin.com/${m[1].toLowerCase()}/${m[2]}/`;
+        return {
+          baseUrl: base,
+          aboutUrl: `${base}about/`,
+          postsUrl: `${base}posts/`,
+          updateUrl: `${base}about/`,
+          updateKind: "company",
+          isSearchFallback: false,
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const slug = (org.slug || "").trim();
+  if (slug) {
+    const base = `https://www.linkedin.com/company/${encodeURIComponent(slug)}/`;
+    return {
+      baseUrl: base,
+      aboutUrl: `${base}about/`,
+      postsUrl: `${base}posts/`,
+      updateUrl: `${base}about/`,
+      updateKind: "company",
+      isSearchFallback: false,
+    };
+  }
+  const name = (org.name || "").trim();
+  const searchUrl = name
+    ? `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(name)}`
+    : "https://www.linkedin.com/search/results/companies/";
+  return {
+    baseUrl: "",
+    aboutUrl: "",
+    postsUrl: "",
+    updateUrl: searchUrl,
+    updateKind: "company_search",
+    isSearchFallback: true,
+  };
+}
+
+function buildCompanyAllSyncPlan(detail: OrganizationDetail): {
+  firstUrl: string;
+  firstKind: string;
+  label: string;
+  steps: SyncPlanStepInput[];
+} {
+  const org = detail.organization;
+  const target = companyLinkedInTarget(org);
+  const steps: SyncPlanStepInput[] = [];
+  const seen = new Set<string>();
+  const pushStep = (url: string, kind: string, label?: string) => {
+    const clean = (url || "").trim();
+    if (!clean || steps.length >= 60) return;
+    const key = `${clean.toLowerCase()}|${kind}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    steps.push({ url: clean, kind, label });
+  };
+
+  pushStep(target.updateUrl, target.updateKind, org.name);
+  if (target.postsUrl) {
+    pushStep(target.postsUrl, "company_posts", org.name);
+  }
+
+  const seenProfileIds = new Set<string>();
+  for (const person of detail.people) {
+    if (!person.profile_id || seenProfileIds.has(person.profile_id)) continue;
+    seenProfileIds.add(person.profile_id);
+    const displayName = person.full_name || person.public_id || "Profile";
+    const profUrl = safeProfileLinkedInUrl(person.profile_url, "");
+    const expUrl = profileExperienceLinkedInUrl(person.profile_url, person.public_id);
+    if (profUrl && profUrl.includes("/in/")) {
+      pushStep(profUrl, "profile", displayName);
+    }
+    if (expUrl) {
+      pushStep(expUrl, "experience", displayName);
+    }
+  }
+
+  for (const post of (detail.posts || []).slice(0, 5)) {
+    const postUrl = resolveLinkedInUrl(post.url);
+    if (postUrl) {
+      pushStep(postUrl, "post", org.name);
+    }
+  }
+
+  return {
+    firstUrl: steps[0]?.url || target.updateUrl,
+    firstKind: steps[0]?.kind || target.updateKind,
+    label: org.name,
+    steps,
+  };
 }
 
 function fmtDate(iso?: string): string {
@@ -862,7 +985,7 @@ function FormattedPostText({
   );
 }
 
-type NotifFilter = "all" | "jobs" | "my_posts" | "mentions" | "unread";
+type NotifFilter = "all" | "jobs" | "my_posts" | "mentions";
 
 export default function App() {
   const [scheme, setScheme] = useColorScheme();
@@ -973,15 +1096,29 @@ export default function App() {
   const [notifFilter, setNotifFilter] = useState<NotifFilter>("all");
   const [notifSearch, setNotifSearch] = useState<string>("");
   const [expandedNotifs, setExpandedNotifs] = useState<Record<string, boolean>>({});
+  const [catchupEvents, setCatchupEvents] = useState<CatchupEventRow[]>([]);
+  const [catchupSummary, setCatchupSummary] = useState<CatchupSummary | null>(null);
+  const [catchupCategory, setCatchupCategory] = useState<string>("all");
+  const [catchupScope, setCatchupScope] = useState<"all" | "never_messaged" | "has_chat">("all");
+  const [catchupSearch, setCatchupSearch] = useState<string>("");
+  const [catchupPitch, setCatchupPitch] = useState<string>(() => {
+    try {
+      return localStorage.getItem("pulse_catchup_commercial_pitch") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [catchupDraftId, setCatchupDraftId] = useState<string | null>(null);
+  const [catchupDraftText, setCatchupDraftText] = useState<string>("");
   const [tokens, setTokens] = useState<IngestTokenMeta[]>([]);
 
   const [query, setQuery] = useState("");
   const [err, setErr] = useState("");
 
-  // Global FTS5 search state
-  const [searchIndex, setSearchIndex] = useState("profiles");
+  // Global search state (Overview quick preview + ⌘K shortcut)
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<SearchResultItem[] | null>(null);
+  const [quickSearchResp, setQuickSearchResp] = useState<GlobalSearchResponse | null>(null);
+  const [quickSearching, setQuickSearching] = useState(false);
 
   // Detail drawers
   const [selectedProfile, setSelectedProfile] = useState<{
@@ -1285,6 +1422,15 @@ export default function App() {
       } else if (activeTab === "notifications") {
         const data = await api.read<{ items: NotificationRecord[] }>("notification.list", { query: q, limit: 150 });
         setNotifications(data.items || []);
+      } else if (activeTab === "catch-up") {
+        const data = await api.read<{ items: CatchupEventRow[]; summary?: CatchupSummary }>("catchup.list", {
+          query: catchupSearch,
+          category: catchupCategory === "all" ? "" : catchupCategory,
+          scope: catchupScope === "all" ? "" : catchupScope,
+          limit: 200,
+        });
+        setCatchupEvents(data.items || []);
+        setCatchupSummary(data.summary || null);
       } else if (activeTab === "connect") {
         const data = await api.read<{ items: IngestTokenMeta[] }>("token.list");
         setTokens(data.items || []);
@@ -1325,6 +1471,9 @@ export default function App() {
     companySort,
     companyScope,
     chatFilter,
+    catchupCategory,
+    catchupScope,
+    catchupSearch,
   ]);
 
   const loadMoreProfiles = useCallback(async () => {
@@ -2080,15 +2229,38 @@ export default function App() {
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
+  // Global ⌘K / Ctrl+K shortcut to jump straight to Global Search from anywhere in Pulse.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        window.location.hash = "#/search";
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const runGlobalSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
+    const q = searchQuery.trim();
+    if (!q) {
+      setQuickSearchResp(null);
+      return;
+    }
     setErr("");
+    setQuickSearching(true);
     try {
-      const res = await api.search(searchIndex, searchQuery.trim(), 25);
-      setSearchResults(res.hits || res.results || []);
+      const res = await api.read<GlobalSearchResponse>("search.global", {
+        query: q,
+        limit: 8,
+        offset: 0,
+      });
+      setQuickSearchResp(res);
     } catch (ex) {
       setErr(errorMessage(ex));
+    } finally {
+      setQuickSearching(false);
     }
   };
 
@@ -2156,32 +2328,6 @@ export default function App() {
         window.history.back();
       } else {
         window.location.hash = "#/posts";
-      }
-    }
-  };
-
-  const openSearchHit = async (indexName: string, hitId: string) => {
-    if (indexName === "profiles") {
-      await openProfile(hitId);
-    } else if (indexName === "posts") {
-      await openPost(hitId);
-    } else if (indexName === "messages") {
-      try {
-        const res = await api.read<{ message: MessageRecord }>("message.get", { id: hitId });
-        if (res.message?.conversation_id) {
-          await openConversation(res.message.conversation_id);
-        }
-      } catch (ex) {
-        setErr(errorMessage(ex));
-      }
-    } else if (indexName === "comments") {
-      try {
-        const res = await api.read<{ comment: CommentRecord }>("comment.get", { id: hitId });
-        if (res.comment?.post_id) {
-          await openPost(res.comment.post_id);
-        }
-      } catch (ex) {
-        setErr(errorMessage(ex));
       }
     }
   };
@@ -2470,8 +2616,10 @@ export default function App() {
 
   const navItems: { id: Tab; label: string; icon: typeof Activity }[] = [
     { id: "overview", label: "Overview", icon: Activity },
+    { id: "search", label: "Search", icon: Search },
     { id: "profiles", label: "Profiles", icon: Users },
     { id: "connections", label: "Connections", icon: UserCheck },
+    { id: "catch-up", label: "Catch Up", icon: Sparkles },
     { id: "followers", label: "Followers", icon: UserPlus },
     { id: "following", label: "Following", icon: Eye },
     { id: "companies", label: "Companies", icon: Building2 },
@@ -2486,10 +2634,16 @@ export default function App() {
   ];
 
   const currentLabel = navItems.find((n) => n.id === tab)?.label || "Overview";
-  const triggerLinkedInSync = useCallback((url: string, kind: string) => {
-    if (!url || !api.isSignedIn()) return;
-    void api.write("sync.request", { url, kind }).catch(() => {});
-  }, []);
+  const triggerLinkedInSync = useCallback(
+    (url: string, kind: string, opts?: { label?: string; steps?: SyncPlanStepInput[] }) => {
+      if (!url || !api.isSignedIn()) return;
+      const payload: Record<string, unknown> = { url, kind };
+      if (opts?.label) payload.label = opts.label;
+      if (opts?.steps && opts.steps.length > 0) payload.steps = opts.steps;
+      void api.write("sync.request", payload).catch(() => {});
+    },
+    [],
+  );
 
   const currentHelpTopic = TAB_HELP_TOPIC[tab];
 
@@ -2624,7 +2778,7 @@ export default function App() {
             </nav>
           </div>
           {(() => {
-            let syncAction: { label: string; url: string; kind: string } | null = null;
+            let syncAction: { label: string; url: string; kind: string; targetLabel?: string } | null = null;
             if (tab === "overview") {
               syncAction = { label: "Update Feed", url: "https://www.linkedin.com/feed/", kind: "feed" };
             } else if (tab === "profiles" || tab === "connections") {
@@ -2632,6 +2786,12 @@ export default function App() {
                 label: "Update Connections",
                 url: "https://www.linkedin.com/mynetwork/invite-connect/connections/",
                 kind: "connections",
+              };
+            } else if (tab === "catch-up") {
+              syncAction = {
+                label: "Update Catch Up",
+                url: "https://www.linkedin.com/mynetwork/catch-up/all/",
+                kind: "catchup",
               };
             } else if (tab === "followers") {
               syncAction = {
@@ -2646,20 +2806,19 @@ export default function App() {
                 kind: "following",
               };
             } else if (tab === "companies") {
-              const activeOrgUrl = activeCompany ? resolveLinkedInUrl(activeCompany.organization.org_url) : "";
-              if (activeCompany && activeOrgUrl) {
-                syncAction = { label: "Update Company", url: activeOrgUrl, kind: "company" };
-              } else if (activeCompany && activeCompany.organization.slug) {
+              if (activeCompany) {
+                const target = companyLinkedInTarget(activeCompany.organization);
                 syncAction = {
                   label: "Update Company",
-                  url: `https://www.linkedin.com/company/${encodeURIComponent(activeCompany.organization.slug)}/`,
-                  kind: "company",
+                  url: target.updateUrl,
+                  kind: target.updateKind,
+                  targetLabel: activeCompany.organization.name,
                 };
               } else {
                 syncAction = {
                   label: "Update Companies",
                   url: "https://www.linkedin.com/search/results/companies/",
-                  kind: "company",
+                  kind: "company_search",
                 };
               }
             } else if (tab === "posts") {
@@ -2687,18 +2846,45 @@ export default function App() {
             }
             if (!syncAction) return null;
             return (
-              <a
-                href={syncAction.url}
-                target="_blank"
-                rel="noreferrer"
-                onClick={() => triggerLinkedInSync(syncAction!.url, syncAction!.kind)}
-                title="Open on LinkedIn — the Pulse extension will automatically scan and sync this page"
-                className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
-              >
-                <span className="hidden sm:inline">{syncAction.label}</span>
-                <span className="sm:hidden">Update</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+              <div className="flex items-center gap-2 shrink-0">
+                {tab !== "search" && (
+                  <a
+                    href="#/search"
+                    onClick={(e) => {
+                      if (isPlainLeftClick(e)) {
+                        e.preventDefault();
+                        window.location.hash = "#/search";
+                      }
+                    }}
+                    title="Global Search across everything (⌘K)"
+                    className="pc-btn pc-btn--ghost pc-btn--sm no-underline hidden md:inline-flex items-center gap-1.5 text-[var(--pc-text-muted)]"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>Search</span>
+                    <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-[var(--pc-border)] bg-[var(--pc-surface-subtle)]">
+                      ⌘K
+                    </kbd>
+                  </a>
+                )}
+                <a
+                  href={syncAction.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() =>
+                    triggerLinkedInSync(
+                      syncAction!.url,
+                      syncAction!.kind,
+                      syncAction!.targetLabel ? { label: syncAction!.targetLabel } : undefined,
+                    )
+                  }
+                  title="Open on LinkedIn — the Pulse extension will automatically scan and sync this page"
+                  className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
+                >
+                  <span className="hidden sm:inline">{syncAction.label}</span>
+                  <span className="sm:hidden">Update</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
             );
           })()}
         </header>
@@ -2752,108 +2938,126 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Global FTS5 Search */}
+                {/* Global Search Engine (Overview quick box + link to full faceted Search) */}
                 <div className="pc-card p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--pc-text)]">
-                    <Search className="h-4 w-4 text-[var(--pc-accent)]" />
-                    Instant Full-Text Search (FTS5)
-                    <Help topic="search" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--pc-text)]">
+                      <Search className="h-4 w-4 text-[var(--pc-accent)]" />
+                      Global Search
+                      <Help topic="search" />
+                    </div>
+                    <a
+                      href={searchQuery.trim() ? `#/search?q=${encodeURIComponent(searchQuery.trim())}` : "#/search"}
+                      onClick={(e) => {
+                        if (isPlainLeftClick(e)) {
+                          e.preventDefault();
+                          window.location.hash = searchQuery.trim()
+                            ? `#/search?q=${encodeURIComponent(searchQuery.trim())}`
+                            : "#/search";
+                        }
+                      }}
+                      className="text-xs font-medium text-[var(--pc-accent)] hover:underline no-underline"
+                    >
+                      Open faceted search (⌘K) →
+                    </a>
                   </div>
                   <form onSubmit={runGlobalSearch} className="flex flex-col sm:flex-row gap-2">
-                    <select
-                      value={searchIndex}
-                      onChange={(e) => setSearchIndex(e.target.value)}
-                      className="pc-select sm:w-44"
-                    >
-                      <option value="profiles">Profiles</option>
-                      <option value="posts">Posts</option>
-                      <option value="comments">Comments</option>
-                      <option value="messages">Messages</option>
-                      <option value="notifications">Notifications</option>
-                      <option value="organizations">Organizations</option>
-                    </select>
                     <input
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search people, posts, topics, or messages…"
+                      placeholder='Search people, companies, messages, posts, catch-up… (e.g. "AI agent" location:Berlin)'
                       className="pc-input flex-1"
                     />
-                    <button type="submit" className="pc-btn pc-btn--primary">
-                      Search
+                    <button type="submit" disabled={quickSearching} className="pc-btn pc-btn--primary">
+                      {quickSearching ? "Searching…" : "Search"}
                     </button>
                   </form>
 
-                  {searchResults && (
-                    <div className="space-y-2 pt-2">
-                      <div className="text-xs text-[var(--pc-text-muted)]">
-                        {searchResults.length} result{searchResults.length === 1 ? "" : "s"} in{" "}
-                        <span className="font-mono text-[var(--pc-accent)]">{searchIndex}</span>
+                  {quickSearchResp && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pc-text-muted)]">
+                        <span>
+                          Found <strong className="text-[var(--pc-text)]">{quickSearchResp.total.toLocaleString()}</strong>{" "}
+                          result{quickSearchResp.total === 1 ? "" : "s"} in{" "}
+                          <strong className="text-[var(--pc-text)]">{quickSearchResp.took_ms} ms</strong>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(quickSearchResp.facets?.types || [])
+                            .filter((b) => b.count > 0)
+                            .map((b) => (
+                              <a
+                                key={b.value}
+                                href={`#/search?q=${encodeURIComponent(quickSearchResp.query)}&type=${encodeURIComponent(b.value)}`}
+                                onClick={(e) => {
+                                  if (isPlainLeftClick(e)) {
+                                    e.preventDefault();
+                                    window.location.hash = `#/search?q=${encodeURIComponent(quickSearchResp.query)}&type=${encodeURIComponent(b.value)}`;
+                                  }
+                                }}
+                                className="pc-chip pc-chip--neutral hover:border-[var(--pc-accent)] text-[11px] no-underline"
+                              >
+                                {b.label} ({b.count})
+                              </a>
+                            ))}
+                        </div>
                       </div>
-                      {searchResults.length === 0 ? (
+
+                      {quickSearchResp.items.length === 0 ? (
                         <div className="text-sm text-[var(--pc-text-muted)] py-3">No matches found.</div>
                       ) : (
                         <div className="divide-y divide-[var(--pc-border)] rounded-xl border border-[var(--pc-border)] overflow-hidden">
-                          {searchResults.map((r) => (
+                          {quickSearchResp.items.map((hit) => (
                             <div
-                              key={r.id}
-                              className="p-3 flex items-center justify-between gap-3 hover:bg-[var(--pc-surface-subtle)]/60"
+                              key={`${hit.type}:${hit.id}`}
+                              onClick={() => {
+                                if (hit.type === "profile" && hit.profile_id) void openProfile(hit.profile_id);
+                                else if (hit.type === "company" && hit.org_id) openCompanyPage(hit.org_id);
+                                else if (hit.type === "message" && hit.conversation_id) {
+                                  void openConversation(hit.conversation_id);
+                                } else if (hit.tracked_id) openTrackedPage(hit.tracked_id);
+                                else if (hit.post_id) void openPost(hit.post_id);
+                                else window.location.hash = hit.pulse_href;
+                              }}
+                              className="p-3 flex items-start justify-between gap-3 hover:bg-[var(--pc-surface-subtle)]/60 cursor-pointer"
                             >
-                              <div className="text-sm text-[var(--pc-text)] line-clamp-2">
-                                {r.excerpt || r.snippet || r.id}
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="pc-chip pc-chip--neutral text-[10px] uppercase">{hit.type}</span>
+                                  <span className="font-semibold text-sm text-[var(--pc-text)]">
+                                    <HighlightedText text={hit.title} terms={quickSearchResp.highlight_terms} />
+                                  </span>
+                                </div>
+                                {(hit.snippet || hit.subtitle) && (
+                                  <div className="text-xs text-[var(--pc-text-muted)] line-clamp-2">
+                                    <HighlightedText
+                                      text={hit.snippet || hit.subtitle}
+                                      terms={quickSearchResp.highlight_terms}
+                                    />
+                                  </div>
+                                )}
                               </div>
-                              {searchIndex === "profiles" && (
-                                <a
-                                  href={profileHref(r.id)}
-                                  onClick={(e) => {
-                                    if (isPlainLeftClick(e)) {
-                                      e.preventDefault();
-                                      void openProfile(r.id);
-                                    }
-                                  }}
-                                  className="shrink-0 text-xs font-medium text-[var(--pc-accent)] hover:underline cursor-pointer"
-                                >
-                                  Inspect
-                                </a>
-                              )}
-                              {searchIndex === "posts" && (
-                                <a
-                                  href={postHref(r.id)}
-                                  onClick={(e) => {
-                                    if (isPlainLeftClick(e)) {
-                                      e.preventDefault();
-                                      void openPost(r.id);
-                                    }
-                                  }}
-                                  className="shrink-0 text-xs font-medium text-[var(--pc-accent)] hover:underline cursor-pointer"
-                                >
-                                  Inspect
-                                </a>
-                              )}
-                              {searchIndex === "organizations" && (
-                                <a
-                                  href={companyHref(r.id)}
-                                  onClick={(e) => {
-                                    if (isPlainLeftClick(e)) {
-                                      e.preventDefault();
-                                      openCompanyPage(r.id);
-                                    }
-                                  }}
-                                  className="shrink-0 text-xs font-medium text-[var(--pc-accent)] hover:underline cursor-pointer"
-                                >
-                                  Open Company
-                                </a>
-                              )}
-                              {(searchIndex === "messages" || searchIndex === "comments") && (
-                                <button
-                                  type="button"
-                                  onClick={() => void openSearchHit(searchIndex, r.id)}
-                                  className="shrink-0 text-xs font-medium text-[var(--pc-accent)] hover:underline cursor-pointer"
-                                >
-                                  {searchIndex === "messages" ? "Open Chat" : "Open Post"}
-                                </button>
-                              )}
+                              <span className="shrink-0 text-xs font-medium text-[var(--pc-accent)] self-center">
+                                Open →
+                              </span>
                             </div>
                           ))}
+                        </div>
+                      )}
+
+                      {quickSearchResp.total > quickSearchResp.items.length && (
+                        <div className="flex justify-end">
+                          <a
+                            href={`#/search?q=${encodeURIComponent(quickSearchResp.query)}`}
+                            onClick={(e) => {
+                              if (isPlainLeftClick(e)) {
+                                e.preventDefault();
+                                window.location.hash = `#/search?q=${encodeURIComponent(quickSearchResp.query)}`;
+                              }
+                            }}
+                            className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                          >
+                            View all {quickSearchResp.total.toLocaleString()} results &amp; facets →
+                          </a>
                         </div>
                       )}
                     </div>
@@ -2907,6 +3111,21 @@ export default function App() {
                   )}
                 </div>
               </div>
+            )}
+
+            {/* GLOBAL SEARCH */}
+            {tab === "search" && (
+              <GlobalSearchView
+                hash={hash}
+                onOpenProfile={(id) => void openProfile(id)}
+                onOpenCompany={(id) => openCompanyPage(id)}
+                onOpenConversation={(id) => void openConversation(id)}
+                onOpenPost={(id) => void openPost(id)}
+                onOpenTracked={(id) => openTrackedPage(id)}
+                onNavigateHash={(h) => {
+                  window.location.hash = h;
+                }}
+              />
             )}
 
             {/* PROFILES */}
@@ -3307,7 +3526,14 @@ export default function App() {
                           href="https://www.linkedin.com/mynetwork/invite-connect/connections/"
                           target="_blank"
                           rel="noreferrer"
-                          className="pc-btn pc-btn--secondary pc-btn--sm"
+                          onClick={() =>
+                            triggerLinkedInSync(
+                              "https://www.linkedin.com/mynetwork/invite-connect/connections/",
+                              "connections",
+                            )
+                          }
+                          title="Open LinkedIn Connections — the Pulse extension will automatically sync as you scroll"
+                          className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
                         >
                           LinkedIn
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -4252,7 +4478,7 @@ export default function App() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {companies.map((org) => {
-                    const orgLinkedIn = resolveLinkedInUrl(org.org_url);
+                    const target = companyLinkedInTarget(org);
                     return (
                       <article
                         key={org.id}
@@ -4276,18 +4502,23 @@ export default function App() {
                               >
                                 {org.name}
                               </a>
-                              {orgLinkedIn && (
-                                <a
-                                  href={orgLinkedIn}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  title="Open on LinkedIn"
-                                  className="text-[var(--pc-text-muted)] hover:text-[var(--pc-accent)] shrink-0"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5" />
-                                </a>
-                              )}
+                              <a
+                                href={target.updateUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerLinkedInSync(target.updateUrl, target.updateKind, { label: org.name });
+                                }}
+                                title={
+                                  target.isSearchFallback
+                                    ? `Find and sync ${org.name} on LinkedIn`
+                                    : `Update ${org.name} details & logo on LinkedIn`
+                                }
+                                className="text-[var(--pc-text-muted)] hover:text-[var(--pc-accent)] shrink-0"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
                             </div>
                             {(org.industry || org.tagline) && (
                               <div className="text-xs text-[var(--pc-text-muted)] line-clamp-2 leading-relaxed">
@@ -4363,7 +4594,8 @@ export default function App() {
 
             {tab === "companies" && activeCompany && (() => {
               const org = activeCompany.organization;
-              const orgLinkedIn = resolveLinkedInUrl(org.org_url);
+              const orgTarget = companyLinkedInTarget(org);
+              const allSyncPlan = buildCompanyAllSyncPlan(activeCompany);
               const needle = companyPeopleSearch.trim().toLowerCase();
               const visiblePeople = activeCompany.people.filter((p) => {
                 if (companyRoleFilter === "current" && !p.is_current) return false;
@@ -4426,16 +4658,51 @@ export default function App() {
                           Website
                         </a>
                       )}
-                      {orgLinkedIn && (
+                      <a
+                        href={orgTarget.updateUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() =>
+                          triggerLinkedInSync(orgTarget.updateUrl, orgTarget.updateKind, { label: org.name })
+                        }
+                        title={
+                          orgTarget.isSearchFallback
+                            ? `Find ${org.name} on LinkedIn — extension automatically resolves the company page and syncs details & logo`
+                            : `Open ${org.name} on LinkedIn and auto-sync details & logo`
+                        }
+                        className={`pc-btn ${allSyncPlan.steps.length > 1 ? "pc-btn--secondary" : "pc-btn--primary"} pc-btn--sm no-underline`}
+                      >
+                        Update Company <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                      {orgTarget.postsUrl && (
                         <a
-                          href={orgLinkedIn}
+                          href={orgTarget.postsUrl}
                           target="_blank"
                           rel="noreferrer"
-                          onClick={() => triggerLinkedInSync(orgLinkedIn, "company")}
-                          title="Open company page on LinkedIn and auto-sync details & logo"
-                          className="pc-btn pc-btn--primary pc-btn--sm"
+                          onClick={() =>
+                            triggerLinkedInSync(orgTarget.postsUrl, "company_posts", { label: org.name })
+                          }
+                          title={`Open ${org.name} posts on LinkedIn and auto-sync`}
+                          className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
                         >
-                          Update on LinkedIn <ExternalLink className="h-3.5 w-3.5" />
+                          Update Posts <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                      {allSyncPlan.steps.length > 1 && (
+                        <a
+                          href={allSyncPlan.firstUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() =>
+                            triggerLinkedInSync(allSyncPlan.firstUrl, allSyncPlan.firstKind, {
+                              label: allSyncPlan.label,
+                              steps: allSyncPlan.steps,
+                            })
+                          }
+                          title={`Open 1 LinkedIn tab to update ${org.name} and all ${activeCompany.stats.unique_people} reconciled people (profile + experience + posts)`}
+                          className="pc-btn pc-btn--primary pc-btn--sm no-underline"
+                        >
+                          Update All ({allSyncPlan.steps.length}) <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       )}
                     </div>
@@ -4586,9 +4853,41 @@ export default function App() {
                           </div>
 
                           <div
-                            className="flex items-center gap-2 shrink-0 self-center"
+                            className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-center"
                             onClick={(e) => e.stopPropagation()}
                           >
+                            {(() => {
+                              const profUrl = safeProfileLinkedInUrl(person.profile_url, person.full_name);
+                              const expUrl = profileExperienceLinkedInUrl(person.profile_url, person.public_id);
+                              return (
+                                <>
+                                  {profUrl && (
+                                    <a
+                                      href={profUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={() => triggerLinkedInSync(profUrl, "profile", { label: displayName })}
+                                      title={`Update ${displayName}'s profile on LinkedIn`}
+                                      className="pc-btn pc-btn--secondary pc-btn--sm text-[11px] no-underline"
+                                    >
+                                      Profile <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                  {expUrl && (
+                                    <a
+                                      href={expUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={() => triggerLinkedInSync(expUrl, "experience", { label: displayName })}
+                                      title={`Update ${displayName}'s full experience & company logos on LinkedIn`}
+                                      className="pc-btn pc-btn--secondary pc-btn--sm text-[11px] no-underline"
+                                    >
+                                      Experience <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </>
+                              );
+                            })()}
                             {person.latest_conversation_id && (
                               <a
                                 href={conversationHref(person.latest_conversation_id)}
@@ -4598,7 +4897,7 @@ export default function App() {
                                     void openConversation(person.latest_conversation_id!);
                                   }
                                 }}
-                                className="rounded-full border border-[var(--pc-accent)] text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)] px-3 py-1 text-xs font-semibold transition-colors"
+                                className="rounded-full border border-[var(--pc-accent)] text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)] px-3 py-1 text-xs font-semibold transition-colors no-underline"
                               >
                                 Message
                               </a>
@@ -4614,6 +4913,63 @@ export default function App() {
                       </div>
                     )}
                   </div>
+
+                  {/* Captured Company Posts */}
+                  {activeCompany.posts && activeCompany.posts.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-[var(--pc-text)] m-0">
+                          Captured Company Posts ({activeCompany.posts.length})
+                        </h3>
+                        {orgTarget.postsUrl && (
+                          <a
+                            href={orgTarget.postsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() =>
+                              triggerLinkedInSync(orgTarget.postsUrl, "company_posts", { label: org.name })
+                            }
+                            className="text-xs font-medium text-[var(--pc-accent)] hover:underline inline-flex items-center gap-1 no-underline"
+                          >
+                            Sync more posts <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                      <div className="pc-card divide-y divide-[var(--pc-border)] overflow-hidden">
+                        {activeCompany.posts.map((post) => {
+                          const postUrl = resolveLinkedInUrl(post.url);
+                          return (
+                            <article key={post.id} className="p-4 space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs text-[var(--pc-text-muted)]">
+                                <span>{fmtDate(post.published_at || post.last_seen_at)}</span>
+                                <div className="flex items-center gap-2">
+                                  {(post.reactions_count || 0) > 0 && <span>{post.reactions_count} reactions</span>}
+                                  {(post.comments_count || 0) > 0 && <span>{post.comments_count} comments</span>}
+                                  {postUrl && (
+                                    <a
+                                      href={postUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={() => triggerLinkedInSync(postUrl, "post", { label: org.name })}
+                                      title="Open post on LinkedIn and auto-sync comments"
+                                      className="pc-btn pc-btn--secondary pc-btn--sm text-[11px] no-underline"
+                                    >
+                                      Update Post <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                              {post.text && (
+                                <p className="text-sm text-[var(--pc-text)] whitespace-pre-wrap leading-relaxed line-clamp-4 m-0">
+                                  {post.text}
+                                </p>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -5887,11 +6243,20 @@ export default function App() {
 
             {/* MESSAGES (Unified Wire & Echo Split Master-Detail) */}
             {tab === "messages" && (() => {
+              const selectedMatchesFilter = Boolean(
+                selectedConv &&
+                  (chatFilter === "all" ||
+                    (chatFilter === "group"
+                      ? selectedConv.conversation.chat_type === "group"
+                      : selectedConv.conversation.chat_type !== "group")),
+              );
               const displayedConversations =
-                selectedConv && !conversations.some((c) => c.id === selectedConv.conversation.id)
+                selectedConv &&
+                selectedMatchesFilter &&
+                !conversations.some((c) => c.id === selectedConv.conversation.id)
                   ? [selectedConv.conversation, ...conversations]
                   : conversations;
-              const activeConv = selectedConv?.conversation || null;
+              const activeConv = selectedMatchesFilter ? selectedConv?.conversation || null : null;
               const activeTitle = activeConv
                 ? activeConv.display_title || activeConv.title || activeConv.participant_names || activeConv.conversation_urn
                 : "";
@@ -5953,7 +6318,21 @@ export default function App() {
                               type="button"
                               role="tab"
                               aria-selected={chatFilter === val}
-                              onClick={() => setChatFilter(val)}
+                              onClick={() => {
+                                setChatFilter(val);
+                                if (
+                                  selectedConv &&
+                                  ((val === "group" && selectedConv.conversation.chat_type !== "group") ||
+                                    (val === "dm" && selectedConv.conversation.chat_type === "group"))
+                                ) {
+                                  setSelectedConv(null);
+                                  setShowChatInfo(false);
+                                  setEditingConvNote(false);
+                                  if (window.location.hash !== "#/messages") {
+                                    window.history.replaceState(null, "", "#/messages");
+                                  }
+                                }
+                              }}
                               className="pc-seg-item flex-1"
                             >
                               {label}
@@ -6467,6 +6846,397 @@ export default function App() {
               );
             })()}
 
+            {/* CATCH UP */}
+            {tab === "catch-up" &&
+              (() => {
+                const buildDefaultCatchupDraft = (ev: CatchupEventRow): string => {
+                  const firstName = (ev.person_name || "").trim().split(/\s+/)[0] || "there";
+                  let stock = (ev.suggested_message || "").replace(/\.{3,}$/, "!").trim();
+                  if (!stock) {
+                    if (ev.category === "birthday") {
+                      stock = `Happy birthday, ${firstName}! Hope you're having a great week.`;
+                    } else if (ev.category === "work_anniversary") {
+                      stock = ev.company_name
+                        ? `Congrats on the work anniversary at ${ev.company_name}, ${firstName}!`
+                        : `Congrats on your work anniversary, ${firstName}!`;
+                    } else if (ev.category === "job_change") {
+                      stock = ev.company_name
+                        ? `Congrats on the new role at ${ev.company_name}, ${firstName}!`
+                        : `Congrats on the new role, ${firstName}!`;
+                    } else if (ev.category === "education") {
+                      stock = `Congrats on the milestone, ${firstName}!`;
+                    } else {
+                      stock = `Hi ${firstName}, saw your update on LinkedIn — congrats!`;
+                    }
+                  } else if (!stock.toLowerCase().includes(firstName.toLowerCase())) {
+                    stock = `Hi ${firstName}, ${stock.charAt(0).toLowerCase()}${stock.slice(1)}`;
+                  }
+                  const pitch = catchupPitch.trim();
+                  return pitch ? `${stock}\n\n${pitch}` : stock;
+                };
+
+                const categoryPills: Array<{ id: string; label: string; count?: number }> = [
+                  { id: "all", label: "All", count: catchupSummary?.total },
+                  { id: "job_change", label: "Job changes", count: catchupSummary?.job_change },
+                  { id: "birthday", label: "Birthdays", count: catchupSummary?.birthday },
+                  { id: "work_anniversary", label: "Work anniversaries", count: catchupSummary?.work_anniversary },
+                  { id: "education", label: "Education", count: catchupSummary?.education },
+                ];
+
+                const categoryLabel = (cat: string) => {
+                  switch (cat) {
+                    case "job_change":
+                      return "Job change";
+                    case "birthday":
+                      return "Birthday";
+                    case "work_anniversary":
+                      return "Work anniversary";
+                    case "education":
+                      return "Education";
+                    default:
+                      return "Milestone";
+                  }
+                };
+
+                return (
+                  <div className="space-y-4 max-w-3xl mx-auto">
+                    <PageExplainer id={helpIds.page("catch_up")} topic="catch_up" />
+
+                    {/* LinkedIn-style category pills + scope + search */}
+                    <div className="pc-card p-4 space-y-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {categoryPills.map((pill) => {
+                          const active = catchupCategory === pill.id;
+                          return (
+                            <button
+                              key={pill.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setCatchupCategory(pill.id)}
+                              className={`rounded-full px-3.5 py-1 text-[13px] font-semibold border transition-colors cursor-pointer ${
+                                active
+                                  ? "bg-[var(--pc-accent)] text-[var(--pc-accent-text)] border-[var(--pc-accent)]"
+                                  : "bg-[var(--pc-surface)] text-[var(--pc-text)] border-[var(--pc-border-strong)] hover:bg-[var(--pc-surface-subtle)]"
+                              }`}
+                            >
+                              {pill.label}
+                              {typeof pill.count === "number" ? ` (${pill.count})` : ""}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--pc-border)]">
+                        {[
+                          { id: "all" as const, label: "All people" },
+                          {
+                            id: "never_messaged" as const,
+                            label: `Never messaged${catchupSummary ? ` (${catchupSummary.never_messaged})` : ""}`,
+                          },
+                          { id: "has_chat" as const, label: "Has chat history" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setCatchupScope(opt.id)}
+                            className={`pc-chip cursor-pointer ${
+                              catchupScope === opt.id ? "pc-chip--accent" : "pc-chip--neutral"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <div className="relative ml-auto">
+                          <Search className="h-3.5 w-3.5 text-[var(--pc-text-muted)] pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            value={catchupSearch}
+                            onChange={(e) => setCatchupSearch(e.target.value)}
+                            placeholder="Filter name, company, milestone…"
+                            className="pc-input h-8 min-h-0 pl-8 pr-7 py-1 text-xs w-56 rounded-full"
+                          />
+                          {catchupSearch && (
+                            <button
+                              type="button"
+                              aria-label="Clear filter"
+                              onClick={() => setCatchupSearch("")}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)]"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Reusable commercial hook blended into every milestone draft */}
+                      <div className="pt-2 border-t border-[var(--pc-border)] space-y-1.5">
+                        <label
+                          htmlFor="catchup-commercial-pitch"
+                          className="text-xs font-semibold text-[var(--pc-text)] flex items-center justify-between gap-2"
+                        >
+                          <span>Commercial follow-up hook (blended with LinkedIn stock greeting)</span>
+                          <span className="text-[11px] font-normal text-[var(--pc-text-muted)]">Saved in browser</span>
+                        </label>
+                        <textarea
+                          id="catchup-commercial-pitch"
+                          rows={2}
+                          value={catchupPitch}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCatchupPitch(val);
+                            try {
+                              localStorage.setItem("pulse_catchup_commercial_pitch", val);
+                            } catch {
+                              // ignore storage quota errors
+                            }
+                          }}
+                          placeholder="Optional: e.g. By the way, we built PocketContext for AI-operated workflows — happy to share a quick look if relevant for your team."
+                          className="pc-input w-full text-xs leading-relaxed resize-y"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Catch Up milestones feed */}
+                    <div className="pc-card divide-y divide-[var(--pc-border)] overflow-hidden">
+                      {catchupEvents.map((ev) => {
+                        const displayName = ev.person_name || ev.person_public_id || "LinkedIn member";
+                        const profUrl = safeProfileLinkedInUrl(ev.person_profile_url, ev.person_name);
+                        const isDraftOpen = catchupDraftId === ev.id;
+                        return (
+                          <article key={ev.id} className="p-4 space-y-3 hover:bg-[var(--pc-surface-subtle)]/35 transition-colors">
+                            <div className="flex items-start gap-3.5">
+                              <div className="shrink-0 pt-0.5">
+                                {ev.profile_id ? (
+                                  <a
+                                    href={profileHref(ev.profile_id)}
+                                    onClick={(e) => {
+                                      if (isPlainLeftClick(e)) {
+                                        e.preventDefault();
+                                        void openProfile(ev.profile_id!);
+                                      }
+                                    }}
+                                    className="block rounded-full"
+                                  >
+                                    <ProfileAvatar
+                                      name={displayName}
+                                      avatarData={ev.person_avatar_data}
+                                      avatarUrl={ev.person_avatar_url}
+                                      seed={ev.profile_id}
+                                      size="md"
+                                    />
+                                  </a>
+                                ) : (
+                                  <ProfileAvatar
+                                    name={displayName}
+                                    avatarData={ev.person_avatar_data}
+                                    avatarUrl={ev.person_avatar_url}
+                                    seed={ev.id}
+                                    size="md"
+                                  />
+                                )}
+                              </div>
+
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {ev.profile_id ? (
+                                    <a
+                                      href={profileHref(ev.profile_id)}
+                                      onClick={(e) => {
+                                        if (isPlainLeftClick(e)) {
+                                          e.preventDefault();
+                                          void openProfile(ev.profile_id!);
+                                        }
+                                      }}
+                                      className="font-semibold text-sm text-[var(--pc-text)] hover:text-[var(--pc-accent)] hover:underline"
+                                    >
+                                      {displayName}
+                                    </a>
+                                  ) : (
+                                    <span className="font-semibold text-sm text-[var(--pc-text)]">{displayName}</span>
+                                  )}
+                                  <span className="pc-chip pc-chip--accent text-[10px]">
+                                    {categoryLabel(ev.category)}
+                                  </span>
+                                  {ev.company_name &&
+                                    (ev.organization_id ? (
+                                      <a
+                                        href={companyHref(ev.organization_id)}
+                                        onClick={(e) => {
+                                          if (isPlainLeftClick(e)) {
+                                            e.preventDefault();
+                                            openCompanyPage(ev.organization_id!);
+                                          }
+                                        }}
+                                        className="pc-chip pc-chip--neutral text-[10px] hover:border-[var(--pc-accent)] no-underline"
+                                      >
+                                        {ev.company_name}
+                                      </a>
+                                    ) : (
+                                      <span className="pc-chip pc-chip--neutral text-[10px]">{ev.company_name}</span>
+                                    ))}
+                                  {(ev.messages_count || 0) === 0 && (
+                                    <span className="pc-chip pc-chip--info text-[10px]">Never messaged</span>
+                                  )}
+                                </div>
+
+                                <div className="text-[13.5px] font-medium text-[var(--pc-text)] leading-snug">
+                                  {ev.headline}
+                                </div>
+
+                                {ev.person_headline && (
+                                  <div className="text-xs text-[var(--pc-text-muted)] line-clamp-1">
+                                    {ev.person_headline}
+                                  </div>
+                                )}
+
+                                {/* Stock LinkedIn prompt + engagement stats */}
+                                <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                                  {ev.suggested_message && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isDraftOpen) {
+                                          setCatchupDraftId(null);
+                                        } else {
+                                          setCatchupDraftId(ev.id);
+                                          setCatchupDraftText(buildDefaultCatchupDraft(ev));
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--pc-accent)] text-[var(--pc-accent)] hover:bg-[var(--pc-accent-soft)] px-3 py-1 text-xs font-semibold transition-colors cursor-pointer"
+                                    >
+                                      <MessageSquare className="h-3 w-3" />
+                                      {ev.suggested_message}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isDraftOpen) {
+                                        setCatchupDraftId(null);
+                                      } else {
+                                        setCatchupDraftId(ev.id);
+                                        setCatchupDraftText(buildDefaultCatchupDraft(ev));
+                                      }
+                                    }}
+                                    className="pc-btn pc-btn--secondary pc-btn--sm text-xs"
+                                  >
+                                    {isDraftOpen ? "Close draft" : "Blend & draft"}
+                                  </button>
+                                  {ev.latest_conversation_id && (
+                                    <a
+                                      href={conversationHref(ev.latest_conversation_id)}
+                                      onClick={(e) => {
+                                        if (isPlainLeftClick(e)) {
+                                          e.preventDefault();
+                                          void openConversation(ev.latest_conversation_id!);
+                                        }
+                                      }}
+                                      className="pc-btn pc-btn--ghost pc-btn--sm text-xs no-underline"
+                                    >
+                                      Open Chat ({ev.messages_count || 1})
+                                    </a>
+                                  )}
+                                  {profUrl && (
+                                    <a
+                                      href={profUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={() => triggerLinkedInSync(profUrl, "profile", { label: displayName })}
+                                      className="pc-btn pc-btn--ghost pc-btn--sm text-xs no-underline"
+                                    >
+                                      LinkedIn <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                  {((ev.reactions_count || 0) > 0 || (ev.comments_count || 0) > 0) && (
+                                    <span className="ml-auto inline-flex items-center gap-2.5 text-xs text-[var(--pc-text-muted)]">
+                                      {(ev.reactions_count || 0) > 0 && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <ThumbsUp className="h-3 w-3" />
+                                          {ev.reactions_count}
+                                        </span>
+                                      )}
+                                      {(ev.comments_count || 0) > 0 && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <MessageSquare className="h-3 w-3" />
+                                          {ev.comments_count}
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {ev.last_message_preview && (
+                                  <div className="text-[11.5px] text-[var(--pc-text-muted)] pt-1 line-clamp-1">
+                                    Last chat {fmtRelativeShort(ev.last_message_at)}: “{ev.last_message_preview}”
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {isDraftOpen && (
+                              <div className="ml-0 sm:ml-14 rounded-lg border border-[var(--pc-border)] bg-[var(--pc-surface-subtle)]/50 p-3 space-y-2.5">
+                                <textarea
+                                  rows={4}
+                                  value={catchupDraftText}
+                                  onChange={(e) => setCatchupDraftText(e.target.value)}
+                                  className="pc-input w-full text-xs leading-relaxed bg-[var(--pc-surface)]"
+                                />
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px] text-[var(--pc-text-muted)]">
+                                    Copy this message and paste it into LinkedIn Messaging (Pulse never auto-sends messages).
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => void copyText(`catchup:${ev.id}`, catchupDraftText)}
+                                      className="pc-btn pc-btn--primary pc-btn--sm"
+                                    >
+                                      {copiedKey === `catchup:${ev.id}` ? (
+                                        <Check className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                      )}
+                                      {copiedKey === `catchup:${ev.id}` ? "Copied!" : "Copy message"}
+                                    </button>
+                                    <a
+                                      href={ev.target_url || profUrl || "https://www.linkedin.com/mynetwork/catch-up/all/"}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                                    >
+                                      Open on LinkedIn <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
+
+                      {catchupEvents.length === 0 && (
+                        <div className="p-10 text-center space-y-3">
+                          <div className="text-sm font-medium text-[var(--pc-text)]">No Catch Up milestones captured yet</div>
+                          <p className="text-xs text-[var(--pc-text-muted)] max-w-md mx-auto m-0">
+                            Open LinkedIn Catch Up to mirror birthdays, work anniversaries, job changes, and education updates—so you always have a warm reason to start a conversation.
+                          </p>
+                          <a
+                            href="https://www.linkedin.com/mynetwork/catch-up/all/"
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() =>
+                              triggerLinkedInSync("https://www.linkedin.com/mynetwork/catch-up/all/", "catchup")
+                            }
+                            className="pc-btn pc-btn--primary pc-btn--sm no-underline inline-flex"
+                          >
+                            Update Catch Up on LinkedIn <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
             {/* NOTIFICATIONS */}
             {tab === "notifications" &&
               (() => {
@@ -6482,7 +7252,6 @@ export default function App() {
                     const hay = `${n.actor_name || ""} ${n.text || ""}`.toLowerCase();
                     if (!hay.includes(needle)) return false;
                   }
-                  if (notifFilter === "unread") return !n.is_read;
                   if (notifFilter === "jobs") return isJobNotif(n.kind, n.text, n.target_url);
                   if (notifFilter === "my_posts") {
                     return (
@@ -6511,7 +7280,6 @@ export default function App() {
                   { id: "jobs", label: "Jobs" },
                   { id: "my_posts", label: "My posts" },
                   { id: "mentions", label: "Mentions" },
-                  { id: "unread", label: "Unread" },
                 ];
 
                 return (
@@ -6580,7 +7348,6 @@ export default function App() {
                         const { headline, quotes, engagement } = parseNotificationBlocks(n.text);
                         const isAnalytics = isAnalyticsNotif(n.kind, n.text);
                         const isJob = isJobNotif(n.kind, n.text, n.target_url);
-                        const isUnread = !n.is_read;
                         const expanded = Boolean(expandedNotifs[n.id]);
                         const isLong = headline.length > 205;
                         const linkedInTarget = resolveLinkedInUrl(n.target_url);
@@ -6589,18 +7356,10 @@ export default function App() {
                         return (
                           <article
                             key={n.id}
-                            className={`px-4 py-3.5 flex items-start gap-3.5 transition-colors hover:bg-[var(--pc-surface-subtle)]/55 ${
-                              isUnread ? "bg-[var(--pc-surface-subtle)]/70" : ""
-                            }`}
+                            className="px-4 py-3.5 flex items-start gap-3.5 transition-colors hover:bg-[var(--pc-surface-subtle)]/55"
                           >
                             {/* Left 48px circular actor avatar or LinkedIn analytics bar-chart card */}
                             <div className="shrink-0 pt-0.5 relative">
-                              {isUnread && (
-                                <span
-                                  className="absolute -left-2.5 top-5 h-1.5 w-1.5 rounded-full bg-[var(--pc-accent)]"
-                                  title="Unread"
-                                />
-                              )}
                               {isAnalytics ? (
                                 <LinkedInAnalyticsIcon />
                               ) : hasActorAvatar ? (
@@ -7044,33 +7803,43 @@ export default function App() {
       {selectedProfile && (
         <div className="pc-dialog-backdrop" onClick={() => closeProfileModal()}>
           <div className="pc-dialog-content space-y-4" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <ProfileAvatar
-                  name={selectedProfile.profile.full_name || selectedProfile.profile.public_id}
-                  avatarData={selectedProfile.profile.avatar_data}
-                  seed={selectedProfile.profile.id}
-                  size="lg"
-                />
-                <div className="min-w-0">
-                  <h2 className="text-lg font-semibold text-[var(--pc-text)] m-0">
-                    {selectedProfile.profile.full_name || selectedProfile.profile.public_id}
-                  </h2>
-                  {selectedProfile.profile.headline && (
-                    <p className="text-sm text-[var(--pc-text-muted)] mt-1 m-0">
-                      {selectedProfile.profile.headline}
-                    </p>
-                  )}
-                  <div className="text-xs text-[var(--pc-text-muted)] mt-1.5 flex flex-wrap gap-3">
-                    {selectedProfile.profile.current_company && (
-                      <span>{selectedProfile.profile.current_company}</span>
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                  <ProfileAvatar
+                    name={selectedProfile.profile.full_name || selectedProfile.profile.public_id}
+                    avatarData={selectedProfile.profile.avatar_data}
+                    seed={selectedProfile.profile.id}
+                    size="lg"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-lg font-semibold text-[var(--pc-text)] m-0">
+                      {selectedProfile.profile.full_name || selectedProfile.profile.public_id}
+                    </h2>
+                    {selectedProfile.profile.headline && (
+                      <p className="text-sm text-[var(--pc-text-muted)] mt-1 m-0 leading-snug">
+                        {selectedProfile.profile.headline}
+                      </p>
                     )}
-                    {selectedProfile.profile.location && <span>{selectedProfile.profile.location}</span>}
-                    {selectedProfile.profile.email && <span>{selectedProfile.profile.email}</span>}
+                    <div className="text-xs text-[var(--pc-text-muted)] mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                      {selectedProfile.profile.current_company && (
+                        <span>{selectedProfile.profile.current_company}</span>
+                      )}
+                      {selectedProfile.profile.location && <span>{selectedProfile.profile.location}</span>}
+                      {selectedProfile.profile.email && <span>{selectedProfile.profile.email}</span>}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => closeProfileModal()}
+                  className="pc-btn pc-btn--ghost pc-btn--icon shrink-0"
+                  aria-label="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {selectedProfile.latest_conversation_id && (
                   <a
                     href={conversationHref(selectedProfile.latest_conversation_id)}
@@ -7142,14 +7911,6 @@ export default function App() {
                     </>
                   );
                 })()}
-                <button
-                  type="button"
-                  onClick={() => closeProfileModal()}
-                  className="pc-btn pc-btn--ghost pc-btn--icon"
-                  aria-label="Close"
-                >
-                  <X className="h-4 w-4" />
-                </button>
               </div>
             </div>
 
@@ -7350,7 +8111,7 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-[var(--pc-text)] truncate">
-                        {cv.title || cv.participant_names || "Conversation"}
+                        {cv.display_title || cv.title || cv.participant_names || "Conversation"}
                       </span>
                       <span className="text-[var(--pc-text-muted)] shrink-0">
                         {cv.message_count > 0 ? `${cv.message_count} msg · ` : ""}
@@ -7359,7 +8120,7 @@ export default function App() {
                     </div>
                     {cv.last_message_preview && (
                       <div className="text-xs text-[var(--pc-text-muted)] truncate mt-1">
-                        {cv.last_message_preview}
+                        {formatConversationPreviewPrefix(cv)}
                       </div>
                     )}
                   </a>
@@ -7367,28 +8128,35 @@ export default function App() {
               </div>
             )}
 
-            {selectedProfile.posts.length > 0 && (
-              <div className="space-y-2 pt-3 border-t border-[var(--pc-border)]">
-                <div className="text-xs font-semibold text-[var(--pc-text-muted)]">
-                  Captured Posts ({selectedProfile.posts.length})
+            {(() => {
+              const substantivePosts = selectedProfile.posts.filter((p) => {
+                const t = (p.text || "").trim();
+                return t.length >= 16 && !/^[•·\s]*(?:following|follow|connect|pending|promoted|sponsored)$/i.test(t);
+              });
+              if (substantivePosts.length === 0) return null;
+              return (
+                <div className="space-y-2 pt-3 border-t border-[var(--pc-border)]">
+                  <div className="text-xs font-semibold text-[var(--pc-text-muted)]">
+                    Captured Posts ({substantivePosts.length})
+                  </div>
+                  {substantivePosts.slice(0, 5).map((p) => (
+                    <a
+                      key={p.id}
+                      href={postHref(p.id)}
+                      onClick={(e) => {
+                        if (isPlainLeftClick(e)) {
+                          e.preventDefault();
+                          void openPost(p.id);
+                        }
+                      }}
+                      className="block rounded-xl border border-[var(--pc-border)] hover:border-[var(--pc-accent)] bg-[var(--pc-surface-subtle)]/60 p-3 text-xs text-[var(--pc-text)] line-clamp-3 transition-colors"
+                    >
+                      {p.text}
+                    </a>
+                  ))}
                 </div>
-                {selectedProfile.posts.slice(0, 5).map((p) => (
-                  <a
-                    key={p.id}
-                    href={postHref(p.id)}
-                    onClick={(e) => {
-                      if (isPlainLeftClick(e)) {
-                        e.preventDefault();
-                        void openPost(p.id);
-                      }
-                    }}
-                    className="block rounded-xl border border-[var(--pc-border)] hover:border-[var(--pc-accent)] bg-[var(--pc-surface-subtle)]/60 p-3 text-xs text-[var(--pc-text)] line-clamp-3 transition-colors"
-                  >
-                    {p.text}
-                  </a>
-                ))}
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       )}

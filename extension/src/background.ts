@@ -21,6 +21,7 @@ import {
   type EnrichmentKind,
 } from "./autopilot";
 import type {
+  StructuredCatchupEvent,
   StructuredComment,
   StructuredConnection,
   StructuredConversation,
@@ -80,15 +81,18 @@ const STORAGE_AUTOPILOT_STATE = "pulse_autopilot_state";
 const STORAGE_AUTOPILOT_ATTEMPTED = "pulse_autopilot_attempted";
 const STORAGE_LAST_TRACKED = "pulse_last_tracked_post";
 
-const MAX_QUEUE_ITEMS = 180;
+const MAX_QUEUE_ITEMS = 240;
 const MAX_SEEN_HASHES = 600;
-const BATCH_SIZE = 12;
-const MAX_BATCH_BYTES = 3_200_000; // stay well below server 5 MiB limit
+const BATCH_SIZE = 6;
+const MAX_BATCH_BYTES = 450_000; // keep POST payloads lean to prevent memory spikes on compact Drop VMs
 const FLUSH_ALARM = "pulse_periodic_flush";
 const AUTOPILOT_STEP_ALARM = "pulse_autopilot_step";
 const CONTEXT_MENU_TRACK_POST = "pulse_track_post";
 
 let flushing = false;
+let activeFlushPromise: Promise<{ ok: boolean; upserted: number; remaining: number; error?: string }> | null = null;
+let manualSyncLock = false;
+let activeManualSyncPromise: Promise<{ ok: boolean; upserted: number; remaining: number; batches: number; error?: string }> | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let enqueueChain: Promise<void> = Promise.resolve();
 let diagChain: Promise<void> = Promise.resolve();
@@ -183,9 +187,9 @@ async function fetchAndShrinkAvatar(rawUrl: string): Promise<string> {
 }
 
 async function hydrateOrganizationLogos(orgs: StructuredOrganization[]): Promise<void> {
-  const targets = orgs.filter((o) => o.logo_url && !o.logo_data).slice(0, 40);
+  const targets = orgs.filter((o) => o.logo_url && !o.logo_data).slice(0, 10);
   if (targets.length === 0) return;
-  const concurrency = 6;
+  const concurrency = 4;
   let idx = 0;
   const worker = async () => {
     while (idx < targets.length) {
@@ -201,9 +205,9 @@ async function hydrateOrganizationLogos(orgs: StructuredOrganization[]): Promise
 }
 
 async function hydrateProfileAvatars(profiles: StructuredProfile[]): Promise<void> {
-  const targets = profiles.filter((p) => p.avatar_url && !p.avatar_data).slice(0, 50);
+  const targets = profiles.filter((p) => p.avatar_url && !p.avatar_data).slice(0, 12);
   if (targets.length === 0) return;
-  const concurrency = 6;
+  const concurrency = 4;
   let idx = 0;
   const worker = async () => {
     while (idx < targets.length) {
@@ -418,16 +422,21 @@ async function saveSeen(seen: string[]): Promise<void> {
 
 function scheduleDebounceFlush() {
   if (debounceTimer !== null) return;
-  // Wait 20 seconds so rapid scrolling batches into one request and avoids waking Drop repeatedly.
+  // Flush passive captures within 3.5 seconds so scrolled connections/posts sync promptly.
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     void flushQueue(false);
-  }, 20_000);
+  }, 3_500);
 }
 
 function enqueueItem(item: CapturedVoyagerItem): Promise<void> {
+  if (manualSyncLock) {
+    // Pause incoming captures while manual Sync now drains the queue to 0.
+    return Promise.resolve();
+  }
   enqueueChain = enqueueChain
     .then(async () => {
+      if (manualSyncLock) return;
       await updateDiagnostics((d) => {
         d.bgCapturesReceived += 1;
       });
@@ -472,214 +481,268 @@ function enqueueItem(item: CapturedVoyagerItem): Promise<void> {
 
 async function flushQueue(manual: boolean): Promise<{ ok: boolean; upserted: number; remaining: number; error?: string }> {
   if (flushing) {
+    if (manual && activeFlushPromise) {
+      return activeFlushPromise;
+    }
     const q = await getQueue();
     return { ok: true, upserted: 0, remaining: q.length };
   }
   flushing = true;
-  try {
-    const cfg = await getConfig();
-    const queue = await getQueue();
-    if (!cfg.serverUrl || !cfg.ingestToken) {
-      return { ok: false, upserted: 0, remaining: queue.length, error: "Server URL or ingest token not configured" };
-    }
-    if (queue.length === 0) {
-      return { ok: true, upserted: 0, remaining: 0 };
-    }
-    const stats = await getStats();
-    if (!manual && stats.backoffUntil > Date.now()) {
-      return { ok: false, upserted: 0, remaining: queue.length, error: stats.lastError };
-    }
+  const run = (async (): Promise<{ ok: boolean; upserted: number; remaining: number; error?: string }> => {
+    try {
+      const cfg = await getConfig();
+      const queue = await getQueue();
+      if (!cfg.serverUrl || !cfg.ingestToken) {
+        return { ok: false, upserted: 0, remaining: queue.length, error: "Server URL or ingest token not configured" };
+      }
+      if (queue.length === 0) {
+        return { ok: true, upserted: 0, remaining: 0 };
+      }
+      const stats = await getStats();
+      if (!manual && stats.backoffUntil > Date.now()) {
+        return { ok: false, upserted: 0, remaining: queue.length, error: stats.lastError };
+      }
 
-    // Build a bounded batch respecting MAX_BATCH_BYTES.
-    const batch: CapturedVoyagerItem[] = [];
-    let batchBytes = 0;
-    for (const item of queue) {
-      if (batch.length >= BATCH_SIZE) break;
-      const itemBytes =
-        (item.body_text ? item.body_text.length : item.structured ? JSON.stringify(item.structured).length : 0) +
-        item.url.length +
-        256;
-      if (batch.length > 0 && batchBytes + itemBytes > MAX_BATCH_BYTES) break;
-      batch.push(item);
-      batchBytes += itemBytes;
-    }
+      // Build a bounded batch respecting MAX_BATCH_BYTES.
+      const batch: CapturedVoyagerItem[] = [];
+      let batchBytes = 0;
+      for (const item of queue) {
+        if (batch.length >= BATCH_SIZE) break;
+        const itemBytes =
+          (item.body_text ? item.body_text.length : item.structured ? JSON.stringify(item.structured).length : 0) +
+          item.url.length +
+          256;
+        if (batch.length > 0 && batchBytes + itemBytes > MAX_BATCH_BYTES) break;
+        batch.push(item);
+        batchBytes += itemBytes;
+      }
 
-    const voyagerPayloads: Array<{ url: string; page_url: string; captured_at: string; body: unknown }> = [];
-    const organizations: StructuredOrganization[] = [];
-    const profiles: StructuredProfile[] = [];
-    const connections: StructuredConnection[] = [];
-    const follows: StructuredFollow[] = [];
-    const posts: StructuredPost[] = [];
-    const comments: StructuredComment[] = [];
-    const notifications: StructuredNotification[] = [];
-    const conversations: StructuredConversation[] = [];
-    const messages: StructuredMessage[] = [];
+      const voyagerPayloads: Array<{ url: string; page_url: string; captured_at: string; body: unknown }> = [];
+      const organizations: StructuredOrganization[] = [];
+      const profiles: StructuredProfile[] = [];
+      const connections: StructuredConnection[] = [];
+      const follows: StructuredFollow[] = [];
+      const posts: StructuredPost[] = [];
+      const comments: StructuredComment[] = [];
+      const notifications: StructuredNotification[] = [];
+      const catchupEvents: StructuredCatchupEvent[] = [];
+      const conversations: StructuredConversation[] = [];
+      const messages: StructuredMessage[] = [];
 
-    for (const item of batch) {
-      if (item.kind === "structured" && item.structured) {
-        organizations.push(...item.structured.organizations);
-        profiles.push(...item.structured.profiles);
-        connections.push(...item.structured.connections);
-        if (item.structured.follows) follows.push(...item.structured.follows);
-        posts.push(...item.structured.posts);
-        if (item.structured.comments) comments.push(...item.structured.comments);
-        notifications.push(...item.structured.notifications);
-        if (item.structured.conversations) conversations.push(...item.structured.conversations);
-        if (item.structured.messages) messages.push(...item.structured.messages);
-      } else if (item.body_text) {
-        try {
-          voyagerPayloads.push({
-            url: item.url,
-            page_url: item.page_url,
-            captured_at: item.captured_at,
-            body: JSON.parse(item.body_text),
-          });
-        } catch {
-          // Skip malformed JSON item.
+      for (const item of batch) {
+        if (item.kind === "structured" && item.structured) {
+          organizations.push(...item.structured.organizations);
+          profiles.push(...item.structured.profiles);
+          connections.push(...item.structured.connections);
+          if (item.structured.follows) follows.push(...item.structured.follows);
+          posts.push(...item.structured.posts);
+          if (item.structured.comments) comments.push(...item.structured.comments);
+          notifications.push(...item.structured.notifications);
+          if (item.structured.catchup_events) catchupEvents.push(...item.structured.catchup_events);
+          if (item.structured.conversations) conversations.push(...item.structured.conversations);
+          if (item.structured.messages) messages.push(...item.structured.messages);
+        } else if (item.body_text) {
+          try {
+            voyagerPayloads.push({
+              url: item.url,
+              page_url: item.page_url,
+              captured_at: item.captured_at,
+              body: JSON.parse(item.body_text),
+            });
+          } catch {
+            // Skip malformed JSON item.
+          }
         }
       }
-    }
 
-    const hasStructured =
-      organizations.length +
-        profiles.length +
-        connections.length +
-        follows.length +
-        posts.length +
-        comments.length +
-        notifications.length +
-        conversations.length +
-        messages.length >
-      0;
+      const hasStructured =
+        organizations.length +
+          profiles.length +
+          connections.length +
+          follows.length +
+          posts.length +
+          comments.length +
+          notifications.length +
+          catchupEvents.length +
+          conversations.length +
+          messages.length >
+        0;
 
-    if (voyagerPayloads.length === 0 && !hasStructured) {
-      const rest = queue.slice(batch.length);
-      await saveQueue(rest);
-      return { ok: true, upserted: 0, remaining: rest.length };
-    }
-
-    if (profiles.length > 0) {
-      await hydrateProfileAvatars(profiles);
-    }
-    if (organizations.length > 0) {
-      await hydrateOrganizationLogos(organizations);
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25_000); // generous for Drop cold wake
-    try {
-      const reqBody: Record<string, unknown> = {
-        source: "extension",
-        surface: batch[0].surface,
-        page_url: batch[0].page_url,
-        observed_at: new Date().toISOString(),
-      };
-      if (voyagerPayloads.length > 0) reqBody.voyager_payloads = voyagerPayloads;
-      if (organizations.length > 0) reqBody.organizations = organizations;
-      if (profiles.length > 0) reqBody.profiles = profiles;
-      if (connections.length > 0) reqBody.connections = connections;
-      if (follows.length > 0) reqBody.follows = follows;
-      if (posts.length > 0) reqBody.posts = posts;
-      if (comments.length > 0) reqBody.comments = comments;
-      if (notifications.length > 0) reqBody.notifications = notifications;
-      if (conversations.length > 0) reqBody.conversations = conversations;
-      if (messages.length > 0) reqBody.messages = messages;
-
-      const resp = await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Pulse-Ingest-Token": cfg.ingestToken,
-        },
-        body: JSON.stringify(reqBody),
-        signal: controller.signal,
-      });
-
-      if (resp.status === 401) {
-        const latestStats = await getStats();
-        latestStats.lastError = "Ingest token rejected or revoked (HTTP 401). Generate a new token in Pulse.";
-        latestStats.consecutiveFailures += 1;
-        latestStats.backoffUntil = Date.now() + 5 * 60_000;
-        await saveStats(latestStats);
-        return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+      if (voyagerPayloads.length === 0 && !hasStructured) {
+        const rest = queue.slice(batch.length);
+        await saveQueue(rest);
+        return { ok: true, upserted: 0, remaining: rest.length };
       }
 
-      if (resp.status === 403) {
-        const detail = (await resp.text().catch(() => "")).trim().slice(0, 120);
-        const latestStats = await getStats();
-        latestStats.lastError = `Server rejected request (HTTP 403${detail ? `: ${detail}` : ""}).`;
-        latestStats.consecutiveFailures += 1;
-        latestStats.backoffUntil = Date.now() + 2 * 60_000;
-        await saveStats(latestStats);
-        return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+      if (profiles.length > 0) {
+        await hydrateProfileAvatars(profiles);
+      }
+      if (organizations.length > 0) {
+        await hydrateOrganizationLogos(organizations);
       }
 
-      if (!resp.ok) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25_000); // generous for Drop cold wake
+      try {
+        const reqBody: Record<string, unknown> = {
+          source: "extension",
+          surface: batch[0].surface,
+          page_url: batch[0].page_url,
+          observed_at: new Date().toISOString(),
+        };
+        if (voyagerPayloads.length > 0) reqBody.voyager_payloads = voyagerPayloads;
+        if (organizations.length > 0) reqBody.organizations = organizations;
+        if (profiles.length > 0) reqBody.profiles = profiles;
+        if (connections.length > 0) reqBody.connections = connections;
+        if (follows.length > 0) reqBody.follows = follows;
+        if (posts.length > 0) reqBody.posts = posts;
+        if (comments.length > 0) reqBody.comments = comments;
+        if (notifications.length > 0) reqBody.notifications = notifications;
+        if (catchupEvents.length > 0) reqBody.catchup_events = catchupEvents;
+        if (conversations.length > 0) reqBody.conversations = conversations;
+        if (messages.length > 0) reqBody.messages = messages;
+
+        const resp = await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Pulse-Ingest-Token": cfg.ingestToken,
+          },
+          body: JSON.stringify(reqBody),
+          signal: controller.signal,
+        });
+
+        if (resp.status === 401) {
+          const latestStats = await getStats();
+          latestStats.lastError = "Ingest token rejected or revoked (HTTP 401). Generate a new token in Pulse.";
+          latestStats.consecutiveFailures += 1;
+          latestStats.backoffUntil = Date.now() + 5 * 60_000;
+          await saveStats(latestStats);
+          return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+        }
+
+        if (resp.status === 403) {
+          const detail = (await resp.text().catch(() => "")).trim().slice(0, 120);
+          const latestStats = await getStats();
+          latestStats.lastError = `Server rejected request (HTTP 403${detail ? `: ${detail}` : ""}).`;
+          latestStats.consecutiveFailures += 1;
+          latestStats.backoffUntil = Date.now() + 2 * 60_000;
+          await saveStats(latestStats);
+          return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+        }
+
+        if (!resp.ok) {
+          const latestStats = await getStats();
+          const delayMs = Math.min(300_000, 15_000 * Math.pow(2, latestStats.consecutiveFailures));
+          latestStats.lastError = `Server returned HTTP ${resp.status}; retrying automatically`;
+          latestStats.consecutiveFailures += 1;
+          latestStats.backoffUntil = Date.now() + delayMs;
+          await saveStats(latestStats);
+          return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+        }
+
+        const data = (await resp.json()) as { items_upserted?: number };
+        const upserted = Number(data.items_upserted || 0);
+        // Re-read queue so items captured during fetch are never lost.
+        const latestQueue = await getQueue();
+        const sentFps = new Set(batch.map((b) => b.fingerprint).filter(Boolean));
+        let rest = latestQueue.filter((item) => !item.fingerprint || !sentFps.has(item.fingerprint));
+        if (rest.length >= latestQueue.length && batch.length > 0) {
+          // Defensive fallback: always drop the sent prefix so a batch can never stall.
+          rest = latestQueue.slice(batch.length);
+        }
+        await saveQueue(rest);
+
+        const latestStats = await getStats();
+        latestStats.upsertedToday += upserted;
+        latestStats.lastSyncAt = new Date().toISOString();
+        latestStats.lastError = "";
+        latestStats.consecutiveFailures = 0;
+        latestStats.backoffUntil = 0;
+        await saveStats(latestStats);
+
+        return { ok: true, upserted, remaining: rest.length };
+      } catch (err) {
         const latestStats = await getStats();
         const delayMs = Math.min(300_000, 15_000 * Math.pow(2, latestStats.consecutiveFailures));
-        latestStats.lastError = `Server returned HTTP ${resp.status}; retrying automatically`;
+        latestStats.lastError = err instanceof Error ? err.message : "Network error";
         latestStats.consecutiveFailures += 1;
         latestStats.backoffUntil = Date.now() + delayMs;
         await saveStats(latestStats);
         return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
+      } finally {
+        clearTimeout(timeoutId);
       }
-
-      const data = (await resp.json()) as { items_upserted?: number };
-      const upserted = Number(data.items_upserted || 0);
-      // Re-read queue so items captured during fetch are never lost.
-      const latestQueue = await getQueue();
-      const sentFps = new Set(batch.map((b) => b.fingerprint));
-      const rest = latestQueue.filter((item) => !sentFps.has(item.fingerprint));
-      await saveQueue(rest);
-
-      const latestStats = await getStats();
-      latestStats.upsertedToday += upserted;
-      latestStats.lastSyncAt = new Date().toISOString();
-      latestStats.lastError = "";
-      latestStats.consecutiveFailures = 0;
-      latestStats.backoffUntil = 0;
-      await saveStats(latestStats);
-
-      return { ok: true, upserted, remaining: rest.length };
-    } catch (err) {
-      const latestStats = await getStats();
-      const delayMs = Math.min(300_000, 15_000 * Math.pow(2, latestStats.consecutiveFailures));
-      latestStats.lastError = err instanceof Error ? err.message : "Network error";
-      latestStats.consecutiveFailures += 1;
-      latestStats.backoffUntil = Date.now() + delayMs;
-      await saveStats(latestStats);
-      return { ok: false, upserted: 0, remaining: queue.length, error: latestStats.lastError };
     } finally {
-      clearTimeout(timeoutId);
+      flushing = false;
+      activeFlushPromise = null;
     }
-  } finally {
-    flushing = false;
-  }
+  })();
+  activeFlushPromise = run;
+  return run;
 }
 
 async function flushAllQueued(
   manual: boolean,
-  maxBatches = manual ? 30 : 4,
+  maxBatches = manual ? 200 : 4,
 ): Promise<{ ok: boolean; upserted: number; remaining: number; batches: number; error?: string }> {
-  let totalUpserted = 0;
-  let batches = 0;
-  let remaining = (await getQueue()).length;
-  for (let i = 0; i < maxBatches; i++) {
-    const res = await flushQueue(manual);
-    totalUpserted += res.upserted;
-    remaining = res.remaining;
-    if (!res.ok) {
-      return { ok: false, upserted: totalUpserted, remaining, batches, error: res.error };
-    }
-    batches += 1;
-    if (remaining === 0) {
-      break;
-    }
+  if (manual && activeManualSyncPromise) {
+    return activeManualSyncPromise;
   }
-  // Opportunistically hydrate any pending media.licdn.com avatar URLs stored in SQLite
-  // automatically (both on manual Sync now and periodic background flushes).
-  void backfillAvatarsFromServer(manual ? 4 : 2).catch(() => {});
-  return { ok: true, upserted: totalUpserted, remaining, batches };
+
+  const execute = async (): Promise<{
+    ok: boolean;
+    upserted: number;
+    remaining: number;
+    batches: number;
+    error?: string;
+  }> => {
+    if (manual) {
+      // Lock incoming queue pushes so Sync now drains strictly to 0 without new items refilling mid-push.
+      manualSyncLock = true;
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      // Wait for any pending enqueue write or in-flight background flush to finish first.
+      await enqueueChain.catch(() => {});
+      if (activeFlushPromise) {
+        await activeFlushPromise.catch(() => {});
+      }
+    }
+    try {
+      let totalUpserted = 0;
+      let batches = 0;
+      let remaining = (await getQueue()).length;
+      for (let i = 0; i < maxBatches && remaining > 0; i++) {
+        const prevRemaining = remaining;
+        const res = await flushQueue(manual);
+        totalUpserted += res.upserted;
+        remaining = res.remaining;
+        if (!res.ok) {
+          return { ok: false, upserted: totalUpserted, remaining, batches, error: res.error };
+        }
+        batches += 1;
+        if (remaining === 0 || (!manual && remaining >= prevRemaining)) {
+          break;
+        }
+      }
+      // Opportunistically hydrate any pending media.licdn.com avatar/logo URLs stored in SQLite.
+      void backfillAvatarsFromServer(manual ? 4 : 2).catch(() => {});
+      return { ok: true, upserted: totalUpserted, remaining, batches };
+    } finally {
+      if (manual) {
+        manualSyncLock = false;
+        activeManualSyncPromise = null;
+      }
+    }
+  };
+
+  const p = execute();
+  if (manual) {
+    activeManualSyncPromise = p;
+  }
+  return p;
 }
 
 async function pingServer(): Promise<{ ok: boolean; label?: string; error?: string }> {
@@ -1111,17 +1174,25 @@ async function runAutopilotStep(): Promise<void> {
       const stillRunning = await sleepCancelable(apCfg.settleMs, myEpoch);
       if (!stillRunning) return;
 
-      // For paginated Followers / Following lists, auto-scroll to extract ALL entries.
-      if (/\/mynetwork\/network-manager\/people-follow\/(?:followers|following)/i.test(nextItem.url)) {
-        const listKind = nextItem.url.toLowerCase().includes("/followers") ? "followers" : "following";
+      // For paginated Connections / Followers / Following lists, auto-scroll to extract ALL entries.
+      if (
+        /\/mynetwork\/invite-connect\/connections/i.test(nextItem.url) ||
+        /\/mynetwork\/network-manager\/people-follow\/(?:followers|following)/i.test(nextItem.url)
+      ) {
+        const lowNext = nextItem.url.toLowerCase();
+        const listKind = lowNext.includes("/connections")
+          ? "connections"
+          : lowNext.includes("/followers")
+            ? "followers"
+            : "following";
         await mutateAutopilotState((s) => {
           if (s.status === "running") {
-            s.lastMessage = `Scrolling ${listKind} list to capture all people…`;
+            s.lastMessage = `Loading all ${listKind}…`;
             s.lastActionAt = new Date().toISOString();
           }
         });
         try {
-          await chrome.tabs.sendMessage(tabId, { type: "PULSE_AUTOPILOT_SCROLL_LIST", maxScrolls: 150 });
+          await chrome.tabs.sendMessage(tabId, { type: "PULSE_AUTOPILOT_SCROLL_LIST", maxScrolls: 250 });
         } catch {
           // Tab closed or navigated away; final check below handles it.
         }
@@ -1526,6 +1597,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const urlToCheck = changeInfo.url || tab.url || "";
   const blocked = isBlockedLinkedInURL(urlToCheck);
   if (!blocked) return;
+  cancelTabSyncSequence(tabId);
   void getAutopilotState().then((state) => {
     if (state.status === "running" && state.tabId !== null && state.tabId === tabId) {
       void tripAutopilotCircuitBreaker(blocked);
@@ -1534,6 +1606,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  cancelTabSyncSequence(tabId);
   void getAutopilotState().then((state) => {
     if (state.tabId !== null && state.tabId === tabId) {
       if (state.status === "running") {
@@ -1561,10 +1634,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     return false;
   }
+  if (msg.type === "PULSE_SYNC_SEQUENCE_STOP") {
+    if (sender.tab?.id !== undefined) {
+      cancelTabSyncSequence(sender.tab.id);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
   if (msg.type === "PULSE_RATE_LIMIT") {
     const status = Number(msg.status || 0);
     const path = typeof msg.path === "string" ? msg.path : "";
     if (isRateLimitHTTPStatus(status)) {
+      if (sender.tab?.id !== undefined) {
+        cancelTabSyncSequence(sender.tab.id);
+      }
       void getAutopilotState().then((state) => {
         if (state.status === "running" || (state.tabId !== null && sender.tab?.id === state.tabId)) {
           void tripAutopilotCircuitBreaker(`Circuit breaker: LinkedIn returned HTTP ${status}${path ? ` (${path})` : ""}`);
@@ -1598,7 +1681,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       getAutopilotState(),
       getLastTrackedPost(),
     ]).then(([config, stats, queue, diag, autopilotConfig, autopilotState, lastTrackedPost]) => {
-      sendResponse({ config, stats, queueLength: queue.length, diag, autopilotConfig, autopilotState, lastTrackedPost });
+      sendResponse({
+        config,
+        stats,
+        queueLength: queue.length,
+        syncing: manualSyncLock || flushing,
+        diag,
+        autopilotConfig,
+        autopilotState,
+        lastTrackedPost,
+      });
     });
     return true;
   }
@@ -1611,7 +1703,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "PULSE_FLUSH_NOW") {
-    flushAllQueued(true, 40).then((res) => sendResponse(res));
+    flushAllQueued(true, 200).then((res) => sendResponse(res));
     return true;
   }
   if (msg.type === "PULSE_SYNC_AVATARS") {
@@ -1668,6 +1760,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false, error: "Could not read active tab." }));
     return true;
   }
+  if (msg.type === "PULSE_GET_KNOWN_SLUGS") {
+    const kind = typeof msg.kind === "string" ? msg.kind.toLowerCase() : "connections";
+    getConfig()
+      .then(async (cfg) => {
+        if (!cfg.serverUrl || !cfg.ingestToken) {
+          sendResponse({ ok: false, total: 0, slugs: [] });
+          return;
+        }
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 8_000);
+        try {
+          const resp = await fetch(
+            `${cfg.serverUrl}/api/ingest/sync-requests?known=${encodeURIComponent(kind)}`,
+            {
+              method: "GET",
+              headers: { "X-Pulse-Ingest-Token": cfg.ingestToken },
+              signal: controller.signal,
+            },
+          );
+          if (!resp.ok) {
+            sendResponse({ ok: false, total: 0, slugs: [] });
+            return;
+          }
+          const data = (await resp.json()) as { total?: number; slugs?: string[] };
+          sendResponse({
+            ok: true,
+            total: Number(data.total || 0),
+            slugs: Array.isArray(data.slugs) ? data.slugs : [],
+          });
+        } catch {
+          sendResponse({ ok: false, total: 0, slugs: [] });
+        } finally {
+          clearTimeout(tid);
+        }
+      })
+      .catch(() => sendResponse({ ok: false, total: 0, slugs: [] }));
+    return true;
+  }
   if (msg.type === "PULSE_COLLECT_COMMENTS_START" || msg.type === "PULSE_COLLECT_COMMENTS_STOP" || msg.type === "PULSE_COLLECT_COMMENTS_STATUS") {
     chrome.tabs
       .query({ active: true, lastFocusedWindow: true })
@@ -1678,22 +1808,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           /^https:\/\/([^/]+\.)?linkedin\.com\/(posts|feed\/update|pulse)\//i.test(url);
         const isCreatorPosts =
           /^https:\/\/([^/]+\.)?linkedin\.com\/(creator\/grow\/manage-content\/posts|analytics\/creator\/|in\/[^/]+\/recent-activity)/i.test(url);
+        const isConnectionsPage =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/invite-connect\/connections/i.test(url);
+        const isCatchupPage =
+          /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/catch-up/i.test(url);
         const isFollowersPage =
           /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/network-manager\/people-follow\/followers/i.test(url);
         const isFollowingPage =
           /^https:\/\/([^/]+\.)?linkedin\.com\/mynetwork\/network-manager\/people-follow\/following/i.test(url);
-        if (!activeTab?.id || (!isPost && !isCreatorPosts && !isFollowersPage && !isFollowingPage)) {
-          sendResponse({ ok: false, isPostPage: false, isCreatorPosts: false, isFollowersPage: false, isFollowingPage: false, running: false, expanded: 0, maxExpansions: 20, message: "Open a LinkedIn post, Creator Posts, or Followers/Following page first." });
+        if (!activeTab?.id || (!isPost && !isCreatorPosts && !isConnectionsPage && !isCatchupPage && !isFollowersPage && !isFollowingPage)) {
+          sendResponse({ ok: false, isPostPage: false, isCreatorPosts: false, isConnectionsPage: false, isCatchupPage: false, isFollowersPage: false, isFollowingPage: false, running: false, expanded: 0, maxExpansions: 20, message: "Open a LinkedIn post, Creator Posts, Connections, Catch Up, or Followers/Following page first." });
           return;
         }
         try {
           const resp = await chrome.tabs.sendMessage(activeTab.id, {
             type: msg.type,
-            maxExpansions: typeof msg.maxExpansions === "number" ? msg.maxExpansions : (isFollowersPage || isFollowingPage ? 150 : 20),
+            maxExpansions: typeof msg.maxExpansions === "number" ? msg.maxExpansions : (isCatchupPage ? 80 : isConnectionsPage || isFollowersPage || isFollowingPage ? 250 : 20),
           });
-          sendResponse({ ok: true, isPostPage: isPost, isCreatorPosts, isFollowersPage, isFollowingPage, ...(resp || {}) });
+          sendResponse({ ok: true, isPostPage: isPost, isCreatorPosts, isConnectionsPage, isCatchupPage, isFollowersPage, isFollowingPage, ...(resp || {}) });
         } catch {
-          sendResponse({ ok: false, isPostPage: isPost, isCreatorPosts, isFollowersPage, isFollowingPage, running: false, expanded: 0, maxExpansions: 20, message: "Reload this LinkedIn tab once, then retry." });
+          sendResponse({ ok: false, isPostPage: isPost, isCreatorPosts, isConnectionsPage, isCatchupPage, isFollowersPage, isFollowingPage, running: false, expanded: 0, maxExpansions: 20, message: "Reload this LinkedIn tab once, then retry." });
         }
       })
       .catch(() => sendResponse({ ok: false, isPostPage: false, isCreatorPosts: false, running: false, expanded: 0, maxExpansions: 20 }));
@@ -1702,8 +1836,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-// --- Backend-coordinated "Update on LinkedIn" auto-sync ---
+// --- Backend-coordinated "Update on LinkedIn" auto-sync (single & multi-resource plans) ---
 const recentSyncCheckMap = new Map<string, number>();
+
+interface SyncPlanStep {
+  url: string;
+  kind: string;
+  label?: string;
+}
+
+interface TabSyncSequence {
+  label: string;
+  steps: SyncPlanStep[];
+  index: number;
+  isMultiResourcePlan: boolean;
+  cancelled: boolean;
+  runningStep: boolean;
+}
+
+const activeTabSyncSequences = new Map<number, TabSyncSequence>();
+
+function cancelTabSyncSequence(tabId: number): void {
+  const seq = activeTabSyncSequences.get(tabId);
+  if (seq) {
+    seq.cancelled = true;
+    activeTabSyncSequences.delete(tabId);
+  }
+}
 
 async function isPulseAppOpenInBrowser(serverUrl: string): Promise<boolean> {
   if (!serverUrl) return false;
@@ -1716,9 +1875,112 @@ async function isPulseAppOpenInBrowser(serverUrl: string): Promise<boolean> {
   }
 }
 
+async function executeTabSyncStep(tabId: number, seq: TabSyncSequence): Promise<void> {
+  if (seq.cancelled || seq.runningStep) return;
+  if (seq.index >= seq.steps.length) {
+    activeTabSyncSequences.delete(tabId);
+    return;
+  }
+  seq.runningStep = true;
+  const step = seq.steps[seq.index];
+
+  try {
+    // Brief settle for LinkedIn React hydration before starting active scan.
+    await new Promise((r) => setTimeout(r, 900));
+    if (seq.cancelled) return;
+
+    const hasMoreAfterCurrent = seq.index + 1 < seq.steps.length;
+    const resp = (await chrome.tabs.sendMessage(tabId, {
+      type: "PULSE_SYNC_PAGE",
+      kind: step.kind,
+      url: step.url,
+      label: step.label || seq.label,
+      stepIndex: seq.index + 1,
+      stepTotal: seq.steps.length,
+      keepToastOpen: hasMoreAfterCurrent,
+    })) as { ok?: boolean; resolvedCompanyUrl?: string } | undefined;
+
+    if (seq.cancelled) return;
+
+    // If a company search step resolved to a canonical /company/<slug>/ page,
+    // automatically insert /about/ (and /posts/ for multi-resource plans) right after this step!
+    const resolvedBase = typeof resp?.resolvedCompanyUrl === "string" ? resp.resolvedCompanyUrl.trim() : "";
+    if (
+      step.kind === "company_search" &&
+      resolvedBase &&
+      /^https:\/\/www\.linkedin\.com\/(company|school)\/[^/?#]+\/$/i.test(resolvedBase)
+    ) {
+      const toInsert: SyncPlanStep[] = [
+        {
+          url: `${resolvedBase}about/`,
+          kind: "company",
+          label: seq.label || step.label || "Company",
+        },
+      ];
+      if (seq.isMultiResourcePlan) {
+        toInsert.push({
+          url: `${resolvedBase}posts/`,
+          kind: "company_posts",
+          label: seq.label || step.label || "Company",
+        });
+      }
+      const existingUrls = new Set(seq.steps.map((s) => s.url.toLowerCase()));
+      const fresh = toInsert.filter((s) => !existingUrls.has(s.url.toLowerCase()));
+      if (fresh.length > 0) {
+        seq.steps.splice(seq.index + 1, 0, ...fresh);
+      }
+    }
+
+    await flushAllQueued(false, 6);
+    if (seq.cancelled) return;
+
+    seq.index += 1;
+    if (seq.index < seq.steps.length) {
+      const nextStep = seq.steps[seq.index];
+      seq.runningStep = false;
+      try {
+        await chrome.tabs.update(tabId, { url: nextStep.url });
+      } catch {
+        cancelTabSyncSequence(tabId);
+      }
+      return;
+    }
+
+    // All steps finished!
+    activeTabSyncSequences.delete(tabId);
+    await flushAllQueued(true, 10);
+    if (seq.steps.length > 1) {
+      try {
+        await chrome.tabs.sendMessage(tabId, {
+          type: "PULSE_SYNC_TOAST",
+          message: `Pulse · Updated ${seq.label || "all resources"} (${seq.steps.length} pages) ✓`,
+          state: "done",
+        });
+      } catch {
+        // Tab may have navigated or closed.
+      }
+    }
+  } catch {
+    cancelTabSyncSequence(tabId);
+  }
+}
+
 async function checkAndTriggerPendingSync(tabId: number, tabUrl: string): Promise<void> {
   if (!tabUrl || !/^https:\/\/([^/]+\.)?linkedin\.com\//i.test(tabUrl)) return;
-  if (isBlockedLinkedInURL(tabUrl)) return;
+  if (isBlockedLinkedInURL(tabUrl)) {
+    cancelTabSyncSequence(tabId);
+    return;
+  }
+
+  // If this tab is already executing a multi-step sync plan (e.g., Company + Posts + People),
+  // advance to the next step directly without re-polling the backend.
+  const activeSeq = activeTabSyncSequences.get(tabId);
+  if (activeSeq) {
+    if (!activeSeq.cancelled && !activeSeq.runningStep) {
+      void executeTabSyncStep(tabId, activeSeq);
+    }
+    return;
+  }
 
   const dedupeKey = `${tabId}:${tabUrl.split("?")[0].split("#")[0].toLowerCase()}`;
   const now = Date.now();
@@ -1752,22 +2014,32 @@ async function checkAndTriggerPendingSync(tabId: number, tabUrl: string): Promis
     if (!resp.ok) return;
     const data = (await resp.json()) as {
       matched?: boolean;
-      request?: { id: string; url: string; kind: string };
+      request?: {
+        id: string;
+        url: string;
+        kind: string;
+        label?: string;
+        steps?: SyncPlanStep[];
+      };
     };
     if (!data.matched || !data.request) return;
 
-    // Brief settle for LinkedIn React hydration before starting active scan.
-    await new Promise((r) => setTimeout(r, 900));
-    try {
-      await chrome.tabs.sendMessage(tabId, {
-        type: "PULSE_SYNC_PAGE",
-        kind: data.request.kind,
-        url: data.request.url,
-      });
-    } catch {
-      // Tab may have closed or navigated away.
-    }
-    void flushAllQueued(false, 4);
+    const req = data.request;
+    const steps: SyncPlanStep[] =
+      Array.isArray(req.steps) && req.steps.length > 0
+        ? req.steps.map((s) => ({ url: s.url, kind: s.kind, label: s.label }))
+        : [{ url: req.url, kind: req.kind, label: req.label }];
+
+    const seq: TabSyncSequence = {
+      label: req.label || "",
+      steps,
+      index: 0,
+      isMultiResourcePlan: steps.length > 1,
+      cancelled: false,
+      runningStep: false,
+    };
+    activeTabSyncSequences.set(tabId, seq);
+    void executeTabSyncStep(tabId, seq);
   } catch {
     // Ignore transient network errors.
   } finally {

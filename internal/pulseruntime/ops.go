@@ -226,6 +226,18 @@ func handleRead(app core.App, r *http.Request, op string, input map[string]any) 
 		limit, offset := pageBounds(input, 80, 250)
 		return listNotificationsEnriched(app, input, limit, offset)
 
+	case "catchup.list":
+		limit, offset := pageBounds(input, 80, 250)
+		return listCatchupEventsEnriched(app, input, limit, offset)
+
+	case "search.global":
+		limit, offset := pageBounds(input, 30, 120)
+		return globalSearch(app, input, limit, offset)
+
+	case "search.suggest":
+		limit, _ := pageBounds(input, 8, 15)
+		return globalSearch(app, input, limit, 0)
+
 	case "organization.list":
 		limit, offset := pageBounds(input, 48, 250)
 		return listOrganizationsEnriched(app, input, limit, offset)
@@ -374,7 +386,24 @@ func handleWrite(app core.App, _ *http.Request, op string, input map[string]any,
 		return deleteTrackedPost(app, input)
 
 	case "sync.request":
-		sr, err := CreateSyncRequest(stringArg(input, "url"), stringArg(input, "kind"))
+		var rawSteps []SyncStep
+		if list, ok := input["steps"].([]any); ok {
+			for _, elem := range list {
+				if m, ok := elem.(map[string]any); ok {
+					rawSteps = append(rawSteps, SyncStep{
+						URL:   stringArg(m, "url"),
+						Kind:  stringArg(m, "kind"),
+						Label: stringArg(m, "label"),
+					})
+				}
+			}
+		}
+		sr, err := CreateSyncRequestWithPlan(
+			stringArg(input, "url"),
+			stringArg(input, "kind"),
+			stringArg(input, "label"),
+			rawSteps,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -419,7 +448,7 @@ func handleWrite(app core.App, _ *http.Request, op string, input map[string]any,
 }
 
 func overviewCounts(app core.App) (map[string]int64, error) {
-	tables := []string{"profiles", "organizations", "connections", "follows", "posts", "comments", "conversations", "messages", "notifications", "tracked_posts", "ingest_runs"}
+	tables := []string{"profiles", "organizations", "connections", "follows", "catchup_events", "posts", "comments", "conversations", "messages", "notifications", "tracked_posts", "ingest_runs"}
 	out := make(map[string]int64, len(tables)+2)
 	for _, tbl := range tables {
 		n, err := app.CountRecords(tbl)
@@ -476,7 +505,7 @@ func findConversationsForProfile(app core.App, profileID string, limit int) ([]m
 		LIMIT {:limit}
 	`).Bind(dbx.Params{"pid": profileID, "limit": limit}).All(&convIDs)
 
-	out := make([]map[string]any, 0, len(convIDs))
+	recs := make([]*core.Record, 0, len(convIDs))
 	latestID := ""
 	for _, row := range convIDs {
 		if row.ID == "" {
@@ -486,10 +515,14 @@ func findConversationsForProfile(app core.App, profileID string, limit int) ([]m
 			if latestID == "" {
 				latestID = rec.Id
 			}
-			out = append(out, recordToMap(rec))
+			recs = append(recs, rec)
 		}
 	}
-	return out, latestID
+	if len(recs) == 0 {
+		return []map[string]any{}, latestID
+	}
+	owner := detectOwnerIdentity(app)
+	return enrichConversations(app, recs, owner), latestID
 }
 
 func recordToMap(r *core.Record) map[string]any {

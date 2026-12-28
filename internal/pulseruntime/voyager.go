@@ -985,7 +985,6 @@ func extractVoyagerNotification(e map[string]any, urn string, _ map[string]map[s
 	if occurredAt != "" {
 		precision = "exact"
 	}
-	isRead, _ := e["read"].(bool)
 	kind := strField(e, "notificationType")
 	if kind == "" {
 		kind = "card"
@@ -997,6 +996,5 @@ func extractVoyagerNotification(e map[string]any, urn string, _ map[string]map[s
 		TargetURL:         targetURL,
 		OccurredAt:        occurredAt,
 		OccurredPrecision: precision,
-		IsRead:            isRead,
 	}, true
 }

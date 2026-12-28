@@ -32,6 +32,7 @@ type IngestBatchRequest struct {
 	Conversations   []ConversationInput `json:"conversations,omitempty"`
 	Messages        []MessageInput      `json:"messages,omitempty"`
 	Notifications   []NotificationInput `json:"notifications,omitempty"`
+	CatchupEvents   []CatchupEventInput `json:"catchup_events,omitempty"`
 }
 
 // VoyagerPayload wraps a raw passively intercepted LinkedIn Voyager API or SSR JSON payload.
@@ -201,7 +202,22 @@ type NotificationInput struct {
 	TargetURL         string `json:"target_url,omitempty"`
 	OccurredAt        string `json:"occurred_at,omitempty"`
 	OccurredPrecision string `json:"occurred_precision,omitempty"`
-	IsRead            bool   `json:"is_read,omitempty"`
+}
+
+type CatchupEventInput struct {
+	PersonProfileURN string `json:"person_profile_urn,omitempty"`
+	PersonPublicID   string `json:"person_public_id,omitempty"`
+	PersonProfileURL string `json:"person_profile_url,omitempty"`
+	PersonName       string `json:"person_name,omitempty"`
+	PersonAvatarURL  string `json:"person_avatar_url,omitempty"`
+	Category         string `json:"category,omitempty"` // job_change, birthday, work_anniversary, education, other
+	Headline         string `json:"headline,omitempty"`
+	CompanyName      string `json:"company_name,omitempty"`
+	SuggestedMessage string `json:"suggested_message,omitempty"`
+	EventDate        string `json:"event_date,omitempty"`
+	ReactionsCount   int    `json:"reactions_count,omitempty"`
+	CommentsCount    int    `json:"comments_count,omitempty"`
+	TargetURL        string `json:"target_url,omitempty"`
 }
 
 // IngestResult summarizes one batch ingestion.

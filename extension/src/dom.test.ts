@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractCatchupEventsFromDOM,
   extractCompanySearchResultsFromDOM,
   extractConnectionsFromDOM,
   extractCreatorPostsFromDOM,
@@ -255,13 +256,13 @@ describe("Passive LinkedIn DOM extractor", () => {
     expect(res.profiles[1].current_company).toBe("Bletchley Park");
   });
 
-  it("extracts rich LinkedIn-style notification cards with quotes, counts, URLs, unread state, and relative time", () => {
+  it("extracts rich LinkedIn-style notification cards with quotes, counts, URLs, and relative time", () => {
     const now = Date.parse("2026-12-27T12:30:00Z");
     expect(parseRelativeTime("24m", now)).toBe("2026-12-27T12:06:00.000Z");
     expect(parseRelativeTime("2h", now)).toBe("2026-12-27T10:30:00.000Z");
 
     const main = el("main", {}, [
-      el("article", { class: "nt-card nt-card--unread" }, [
+      el("article", { class: "nt-card" }, [
         el("a", { href: "https://www.linkedin.com/feed/update/urn:li:activity:7542374267737423872/?trackingId=abc" }, [
           "Vakeesh M commented on your post.",
           "Builder makes sense to me, Alberto. Whoever ships it, the agent still runs code.",
@@ -281,7 +282,6 @@ describe("Passive LinkedIn DOM extractor", () => {
     expect(notifs).toHaveLength(1);
     expect(notifs[0].kind).toBe("comment");
     expect(notifs[0].actor_name).toBe("Vakeesh M");
-    expect(notifs[0].is_read).toBe(false);
     expect(notifs[0].occurred_at).toBe("2026-12-27T12:06:00.000Z");
     expect(notifs[0].target_url).toBe("https://www.linkedin.com/feed/update/urn:li:activity:7542374267737423872/");
     expect(notifs[0].text).toContain("Vakeesh M commented on your post.");
@@ -989,5 +989,183 @@ describe("Passive LinkedIn DOM extractor", () => {
     expect(batch.profiles).toHaveLength(1);
     expect(batch.organizations).toHaveLength(2);
     expect(batch.organizations.map((o) => o.slug).sort()).toEqual(["about-you", "cortea"]);
+  });
+
+  it("never captures LinkedIn global footer links as profile About when About section is absent", () => {
+    const profileUrl = "https://www.linkedin.com/in/prashant-l/";
+    const main = el("main", {}, [
+      el("section", {}, [
+        el("h1", {}, ["Prashant L."]),
+        el("p", {}, ["Helping manufacturers make better technology decisions | Founder, Facile Technolab"]),
+        el("span", {}, ["India"]),
+      ]),
+      el("footer", {}, [
+        el("div", {}, [
+          el("a", { href: "https://about.linkedin.com" }, [el("span", {}, ["About"])]),
+          el("a", { href: "https://linkedin.com/accessibility" }, [el("span", {}, ["Accessibility"])]),
+          el("a", { href: "https://business.linkedin.com/talent" }, [el("span", {}, ["Talent Solutions"])]),
+          el("a", { href: "https://linkedin.com/legal/privacy" }, [el("span", {}, ["Privacy & Terms"])]),
+          el("a", { href: "https://linkedin.com/ad-choices" }, [el("span", {}, ["Ad Choices"])]),
+          el("a", { href: "https://safety.linkedin.com" }, [el("span", {}, ["Safety Center"])]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Prashant L. | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const prof = extractProfileFromDOM(doc, profileUrl, () => undefined);
+    expect(prof).not.toBeNull();
+    expect(prof!.full_name).toBe("Prashant L.");
+    expect(prof!.about).toBeUndefined();
+  });
+
+  it("extracts mixed div + nested multi-role li experiences and ignores mutual highlight banners", () => {
+    const profileUrl = "https://www.linkedin.com/in/vamsi-varanasi/";
+    const main = el("main", {}, [
+      el("section", {}, [
+        el("h1", {}, ["Vamsi Varanasi"]),
+        el("p", {}, ["Bridging the gap between AI and YOU | Entrepreneur | Intrapreneur | Product + Culture"]),
+        el("span", {}, ["Berlin, Germany"]),
+        // Mutual highlight link inside topCard — MUST NOT become current_company or fake experience!
+        el("a", { href: "https://www.linkedin.com/company/pocketcontext/" }, [
+          el("span", {}, ["You both worked at PocketContext"]),
+        ]),
+      ]),
+      el("section", {}, [
+        el("h2", {}, ["Experience"]),
+        // Single-role experience rendered as a <div> card (NOT <li>)
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/company/pocketcontext/" }, [
+            el("img", {
+              src: "https://media.licdn.com/dms/image/v2/pocketcontext/company-logo_100_100/0",
+              alt: "PocketContext logo",
+            }),
+          ]),
+          el("div", {}, [
+            el("span", {}, ["Co-Founder"]),
+            el("span", {}, ["PocketContext · Full-time"]),
+            el("span", {}, ["Sep 2026 - Dec 2026 · 4 mos"]),
+            el("span", {}, ["Berlin, Germany · Hybrid"]),
+            el("p", {}, ["Building PocketContext to help businesses automate everyday workflows through AI agents."]),
+            el("span", {}, ["Start-up Ventures, Pitch Development and +4 skills"]),
+          ]),
+        ]),
+        // Career break rendered as a <div> card
+        el("div", {}, [
+          el("span", {}, ["Career transition"]),
+          el("span", {}, ["Career break"]),
+          el("span", {}, ["Sep 2025 - Aug 2026 · 1 yr"]),
+          el("span", {}, ["Berlin, Berlin, Germany"]),
+          el("p", {}, ["Left Delivery Hero to learn AI hands-on."]),
+        ]),
+        // Multi-role grouped company with nested <ul><li> roles 2+ wrapper levels below company header
+        el("div", {}, [
+          el("a", { href: "https://www.linkedin.com/company/delivery-hero/" }, [
+            el("img", {
+              src: "https://media.licdn.com/dms/image/v2/delivery-hero/company-logo_100_100/0",
+              alt: "Delivery Hero logo",
+            }),
+            el("span", {}, ["Delivery Hero"]),
+          ]),
+          el("div", {}, [
+            el("ul", {}, [
+              el("li", {}, [
+                el("span", {}, ["Principal Product Manager"]),
+                el("span", {}, ["Nov 2022 - Aug 2025 · 2 yrs 10 mos"]),
+                el("p", {}, ["Delivered savings in an €890M/year cost item."]),
+              ]),
+              el("li", {}, [
+                el("span", {}, ["Senior Product Manager"]),
+                el("span", {}, ["Mar 2021 - Oct 2022 · 1 yr 8 mos"]),
+                el("p", {}, ["Reduced vendor lock-in with ML maps platform."]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const doc = {
+      title: "Vamsi Varanasi | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const prof = extractProfileFromDOM(doc, profileUrl, () => undefined);
+    expect(prof).not.toBeNull();
+    expect(prof!.current_company).not.toContain("You both");
+    const exps = prof!.experiences || [];
+    expect(exps).toHaveLength(4);
+
+    const cofounder = exps.find((e) => e.title === "Co-Founder");
+    expect(cofounder).toBeDefined();
+    expect(cofounder!.company_name).toBe("PocketContext");
+    expect(cofounder!.company_slug).toBe("pocketcontext");
+    expect(cofounder!.date_range).toBe("Sep 2026 - Dec 2026");
+    expect(cofounder!.employment_type).toBe("Full-time");
+    expect(cofounder!.description).toContain("Building PocketContext");
+    expect(cofounder!.skills).toEqual(["Start-up Ventures", "Pitch Development"]);
+
+    const careerBreak = exps.find((e) => e.title === "Career transition");
+    expect(careerBreak).toBeDefined();
+    expect(careerBreak!.employment_type).toBe("Career break");
+    expect(careerBreak!.company_name).toBe("");
+    expect(careerBreak!.date_range).toBe("Sep 2025 - Aug 2026");
+
+    const principal = exps.find((e) => e.title === "Principal Product Manager");
+    expect(principal).toBeDefined();
+    expect(principal!.company_name).toBe("Delivery Hero");
+    expect(principal!.company_slug).toBe("delivery-hero");
+    expect(principal!.company_logo_url).toContain("delivery-hero/company-logo_100_100");
+
+    const senior = exps.find((e) => e.title === "Senior Product Manager");
+    expect(senior).toBeDefined();
+    expect(senior!.company_name).toBe("Delivery Hero");
+    expect(senior!.company_slug).toBe("delivery-hero");
+  });
+
+  it("extracts Catch Up milestones (birthdays, work anniversaries, job changes) with stock suggested messages", () => {
+    const now = Date.parse("2026-12-28T01:00:00Z");
+    const main = el("main", {}, [
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/valentine-gogichashvili/" }, [
+          el("img", { src: "https://media.licdn.com/dms/image/v2/valentine/profile-displayphoto/0", alt: "Valentine Gogichashvili" }),
+          el("span", {}, ["Valentine Gogichashvili"]),
+        ]),
+        el("span", {}, ["Celebrate Valentine's recent birthday on Dec 26"]),
+        el("button", {}, ["Happy belated birthday!"]),
+      ]),
+      el("div", {}, [
+        el("a", { href: "https://www.linkedin.com/in/christoph-gerber/" }, [
+          el("img", { src: "https://media.licdn.com/dms/image/v2/christoph/profile-displayphoto/0", alt: "Christoph Gerber" }),
+          el("span", {}, ["Christoph Gerber"]),
+        ]),
+        el("span", {}, ["Completed 11 years at Talon.One"]),
+        el("button", {}, ["Congrats on your 11 year anniversary..."]),
+        el("span", {}, ["12"]),
+        el("span", {}, ["3"]),
+      ]),
+    ]);
+    const doc = {
+      title: "Catch up | LinkedIn",
+      body: main,
+      querySelector: (s: string) => (s === "main" ? main : main.querySelector(s)),
+    } as unknown as Document;
+
+    const res = extractCatchupEventsFromDOM(doc, "https://www.linkedin.com/mynetwork/catch-up/all/", () => undefined, now);
+    expect(res.catchupEvents).toHaveLength(2);
+    expect(res.catchupEvents[0].person_name).toBe("Valentine Gogichashvili");
+    expect(res.catchupEvents[0].category).toBe("birthday");
+    expect(res.catchupEvents[0].suggested_message).toBe("Happy belated birthday!");
+    expect(res.catchupEvents[0].event_date).toBe("2026-12-26");
+
+    expect(res.catchupEvents[1].person_name).toBe("Christoph Gerber");
+    expect(res.catchupEvents[1].category).toBe("work_anniversary");
+    expect(res.catchupEvents[1].company_name).toBe("Talon.One");
+    expect(res.catchupEvents[1].suggested_message).toBe("Congrats on your 11 year anniversary...");
+    expect(res.catchupEvents[1].reactions_count).toBe(12);
+    expect(res.catchupEvents[1].comments_count).toBe(3);
   });
 });

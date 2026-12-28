@@ -61,6 +61,8 @@ let latestDiag: PulseDiagnostics | null = null;
 let latestApConfig: AutopilotConfig | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pcPollTimer: ReturnType<typeof setInterval> | null = null;
+let syncPollTimer: ReturnType<typeof setInterval> | null = null;
+let manualSyncInFlight = false;
 let settingsOpen = false;
 let settingsAutoChecked = false;
 
@@ -155,6 +157,7 @@ function renderState(res: {
   config: PulseConfig;
   stats: PulseStats;
   queueLength: number;
+  syncing?: boolean;
   diag?: PulseDiagnostics;
   autopilotConfig?: AutopilotConfig;
   autopilotState?: AutopilotState;
@@ -185,8 +188,32 @@ function renderState(res: {
   renderLastTracked(res.lastTrackedPost);
   pcTrackBtn.disabled = !configured;
 
+  const isSyncing = Boolean(res.syncing) || manualSyncInFlight;
+  syncBtn.disabled = !configured || isSyncing;
+  syncBtn.textContent = isSyncing
+    ? res.queueLength > 0
+      ? `Syncing (${res.queueLength} left)…`
+      : "Syncing…"
+    : "Sync now";
+
+  if (isSyncing && syncPollTimer === null) {
+    syncPollTimer = setInterval(() => {
+      void refresh();
+    }, 500);
+  } else if (!isSyncing && syncPollTimer !== null) {
+    clearInterval(syncPollTimer);
+    syncPollTimer = null;
+  }
+
   if (!configured) {
     setStatus("info", "Paste your Pulse Server URL and Ingest Token below.");
+  } else if (isSyncing) {
+    setStatus(
+      "info",
+      res.queueLength > 0
+        ? `Pushing queue to Pulse (${res.queueLength} remaining)… New captures paused until 0.`
+        : "Finishing sync to Pulse…",
+    );
   } else if (res.stats.lastError) {
     setStatus("err", res.stats.lastError);
   } else if (!res.config.enabled) {
@@ -245,17 +272,33 @@ testBtn.addEventListener("click", () => void runConnectionTest());
 settingsTestBtn.addEventListener("click", () => void runConnectionTest());
 
 syncBtn.addEventListener("click", async () => {
+  if (manualSyncInFlight || syncBtn.disabled) return;
+  manualSyncInFlight = true;
   syncBtn.disabled = true;
-  setStatus("info", "Syncing entire backlog to Pulse…");
-  const res = await chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" });
-  syncBtn.disabled = false;
-  if (res?.ok) {
-    const batchTxt = res.batches > 1 ? ` in ${res.batches} batches` : "";
-    setStatus("ok", `Synced${batchTxt}! Upserted ${res.upserted} records (${res.remaining} remaining).`);
-  } else {
-    setStatus("err", res?.error || "Sync failed.");
+  syncBtn.textContent = "Syncing…";
+  setStatus("info", "Pushing queue to Pulse until 0… New captures paused.");
+  if (syncPollTimer === null) {
+    syncPollTimer = setInterval(() => {
+      void refresh();
+    }, 500);
   }
-  await refresh();
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" });
+    manualSyncInFlight = false;
+    await refresh();
+    if (res?.ok) {
+      const batchTxt = res.batches > 1 ? ` in ${res.batches} batches` : "";
+      setStatus("ok", `Synced${batchTxt}! Upserted ${res.upserted} records (${res.remaining} remaining).`);
+    } else {
+      setStatus("err", res?.error || "Sync failed.");
+    }
+  } finally {
+    manualSyncInFlight = false;
+    if (syncPollTimer !== null) {
+      clearInterval(syncPollTimer);
+      syncPollTimer = null;
+    }
+  }
 });
 
 copyDiagBtn.addEventListener("click", async () => {
@@ -321,6 +364,8 @@ async function refreshPostCollector() {
     ok?: boolean;
     isPostPage?: boolean;
     isCreatorPosts?: boolean;
+    isConnectionsPage?: boolean;
+    isCatchupPage?: boolean;
     isFollowersPage?: boolean;
     isFollowingPage?: boolean;
     running?: boolean;
@@ -328,7 +373,15 @@ async function refreshPostCollector() {
     maxExpansions?: number;
     message?: string;
   } | null;
-  if (!res || (!res.isPostPage && !res.isCreatorPosts && !res.isFollowersPage && !res.isFollowingPage)) {
+  if (
+    !res ||
+    (!res.isPostPage &&
+      !res.isCreatorPosts &&
+      !res.isConnectionsPage &&
+      !res.isCatchupPage &&
+      !res.isFollowersPage &&
+      !res.isFollowingPage)
+  ) {
     postCollectCard.hidden = true;
     if (pcPollTimer !== null) {
       clearInterval(pcPollTimer);
@@ -339,14 +392,20 @@ async function refreshPostCollector() {
   postCollectCard.hidden = false;
   const running = Boolean(res.running);
   const titleEl = postCollectCard.querySelector(".ap-title");
-  if (res.isFollowersPage || res.isFollowingPage) {
-    const label = res.isFollowersPage ? "Followers" : "Following";
+  if (res.isConnectionsPage || res.isCatchupPage || res.isFollowersPage || res.isFollowingPage) {
+    const label = res.isConnectionsPage
+      ? "Connections"
+      : res.isCatchupPage
+        ? "Catch Up"
+        : res.isFollowersPage
+          ? "Followers"
+          : "Following";
     if (titleEl) titleEl.textContent = `LinkedIn ${label}`;
     pcTrackBtn.hidden = true;
     pcStartBtn.textContent = `Load all ${label.toLowerCase()}`;
-    pcBadge.textContent = running ? `Scrolling (${res.expanded || 0})` : label;
+    pcBadge.textContent = running ? `Loading (${res.expanded || 0})` : label;
     pcMessage.textContent =
-      res.message || `Scroll automatically to capture all ${label.toLowerCase()} into Pulse.`;
+      res.message || `Scroll & click Load more automatically to sync all ${label.toLowerCase()} into Pulse.`;
   } else if (res.isCreatorPosts) {
     if (titleEl) titleEl.textContent = "My Posts Analytics";
     pcTrackBtn.hidden = true;
@@ -405,8 +464,8 @@ pcTrackBtn.addEventListener("click", async () => {
 });
 
 pcStartBtn.addEventListener("click", async () => {
-  pcMessage.textContent = "Sorting by Most recent & expanding all comments/replies…";
-  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START", maxExpansions: 60 });
+  pcMessage.textContent = "Starting automatic capture…";
+  await chrome.runtime.sendMessage({ type: "PULSE_COLLECT_COMMENTS_START" });
   await refreshPostCollector();
 });
 
@@ -415,9 +474,39 @@ pcStopBtn.addEventListener("click", async () => {
   await refreshPostCollector();
 });
 
+// Live popup auto-refresh: update QUEUED / CAPTURED / UPSERTED / status / collector
+// automatically whenever background storage changes or every 2s while popup is open.
+let storageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+  if (areaName !== "local") return;
+  if (
+    changes.pulse_queue ||
+    changes.pulse_stats ||
+    changes.pulse_diag ||
+    changes.pulse_autopilot_state ||
+    changes.pulse_last_tracked_post
+  ) {
+    if (storageRefreshTimer !== null) clearTimeout(storageRefreshTimer);
+    storageRefreshTimer = setTimeout(() => {
+      storageRefreshTimer = null;
+      void refresh();
+    }, 150);
+  }
+};
+chrome.storage.onChanged.addListener(onStorageChanged);
+
+const livePopupTimer = setInterval(() => {
+  void refresh();
+  void refreshPostCollector();
+}, 2000);
+
 window.addEventListener("unload", () => {
+  chrome.storage.onChanged.removeListener(onStorageChanged);
+  clearInterval(livePopupTimer);
+  if (storageRefreshTimer !== null) clearTimeout(storageRefreshTimer);
   if (pollTimer !== null) clearInterval(pollTimer);
   if (pcPollTimer !== null) clearInterval(pcPollTimer);
+  if (syncPollTimer !== null) clearInterval(syncPollTimer);
 });
 
 void refreshPostCollector();

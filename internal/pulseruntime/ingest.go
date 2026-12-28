@@ -201,16 +201,23 @@ func ExtractSocialProofReactions(raw string) int {
 	return best
 }
 
+var mutualHighlightNoiseRe = regexp.MustCompile(`(?i)^(?:you\s+both\b|you\s+and\s+.+\b(?:worked|studied|attended|know|follow)\b|both\s+of\s+you\b|entrambi\s+|tu\s+e\s+.+\b(?:avete|lavorato|studiato)\b|\d+\s+mutual\s+connections?\b|mutual\s+connections?\b|highlights?$)`)
+
+func isMutualHighlightNoise(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed != "" && mutualHighlightNoiseRe.MatchString(trimmed)
+}
+
 func isValidCompanyName(name string) bool {
 	s := strings.TrimSpace(name)
 	if len(s) < 2 || len(s) > 120 {
 		return false
 	}
-	if workModeNoiseRe.MatchString(s) {
+	if workModeNoiseRe.MatchString(s) || isMutualHighlightNoise(s) {
 		return false
 	}
 	low := strings.ToLower(s)
-	if low == "self" || low == "stealth" || low == "freelancer" || low == "none" || low == "n/a" {
+	if low == "self" || low == "stealth" || low == "freelancer" || low == "none" || low == "n/a" || low == "career break" {
 		return false
 	}
 	return true
@@ -251,6 +258,7 @@ func IngestBatch(app core.App, req IngestBatchRequest, defaultSource string) (*I
 		Conversations: append([]ConversationInput{}, req.Conversations...),
 		Messages:      append([]MessageInput{}, req.Messages...),
 		Notifications: append([]NotificationInput{}, req.Notifications...),
+		CatchupEvents: append([]CatchupEventInput{}, req.CatchupEvents...),
 	}
 	for _, vp := range req.VoyagerPayloads {
 		extracted := ExtractVoyagerBatch(vp)
@@ -272,12 +280,13 @@ func IngestBatch(app core.App, req IngestBatchRequest, defaultSource string) (*I
 		"posts":         0,
 		"comments":      0,
 		"conversations": 0,
-		"messages":      0,
-		"notifications": 0,
+		"messages":       0,
+		"notifications":  0,
+		"catchup_events": 0,
 	}
 	received := len(merged.Organizations) + len(merged.Profiles) + len(merged.Connections) +
 		len(merged.Follows) + len(merged.Posts) + len(merged.Comments) +
-		len(merged.Conversations) + len(merged.Messages) + len(merged.Notifications)
+		len(merged.Conversations) + len(merged.Messages) + len(merged.Notifications) + len(merged.CatchupEvents)
 	upserted := 0
 	skipped := 0
 	var runID string
@@ -430,6 +439,21 @@ func IngestBatch(app core.App, req IngestBatchRequest, defaultSource string) (*I
 			}
 		}
 
+		// 8a. Catch Up milestones (job changes, birthdays, work anniversaries, education)
+		for _, in := range merged.CatchupEvents {
+			pid, ok, err := upsertCatchupEvent(tx, in, observedAt)
+			if err != nil {
+				return err
+			}
+			if ok {
+				markRollup(pid)
+				counts["catchup_events"]++
+				upserted++
+			} else {
+				skipped++
+			}
+		}
+
 		// 8b. Refresh materialized engagement/message/connection rollups on touched profiles.
 		if len(touchedRollups) > 0 {
 			pids := make([]string, 0, len(touchedRollups))
@@ -474,6 +498,33 @@ func IngestBatch(app core.App, req IngestBatchRequest, defaultSource string) (*I
 	}, nil
 }
 
+// findRecordByIDOrNaturalKey looks up an existing record by deterministic ID first
+// and then case-insensitively by natural_key so PocketBase's COLLATE NOCASE unique
+// index on natural_key never fails with "natural_key: Value must be unique."
+// (e.g. when an opaque member ID or slug changes casing or a legacy record used another ID).
+func findRecordByIDOrNaturalKey(tx core.App, collection, id, natKey string) *core.Record {
+	if id != "" {
+		if rec, err := tx.FindRecordById(collection, id); err == nil && rec != nil {
+			return rec
+		}
+	}
+	if natKey != "" {
+		if rec, err := tx.FindFirstRecordByFilter(collection, "natural_key = {:nk}", dbx.Params{"nk": natKey}); err == nil && rec != nil {
+			return rec
+		}
+		var found struct {
+			ID string `db:"id"`
+		}
+		q := "SELECT id FROM " + collection + " WHERE lower(natural_key) = {:lnk} LIMIT 1"
+		if err := tx.DB().NewQuery(q).Bind(dbx.Params{"lnk": strings.ToLower(natKey)}).One(&found); err == nil && found.ID != "" {
+			if rec, err := tx.FindRecordById(collection, found.ID); err == nil && rec != nil {
+				return rec
+			}
+		}
+	}
+	return nil
+}
+
 func upsertOrganization(tx core.App, in OrganizationInput, observedAt string) (string, bool, error) {
 	urn := CanonicalURN(in.OrgURN)
 	slug, orgURL := ExtractOrgSlug(in.OrgURL, in.Slug)
@@ -494,8 +545,8 @@ func upsertOrganization(tx core.App, in OrganizationInput, observedAt string) (s
 	}
 
 	id := RecordID("organizations", natKey)
-	rec, err := tx.FindRecordById("organizations", id)
-	if err != nil || rec == nil {
+	rec := findRecordByIDOrNaturalKey(tx, "organizations", id, natKey)
+	if rec == nil {
 		// Fallback lookup by slug if URN arrived later.
 		if slug != "" {
 			rec, _ = tx.FindFirstRecordByFilter("organizations", "slug = {:s}", dbx.Params{"s": slug})
@@ -590,12 +641,10 @@ func upsertProfile(tx core.App, in ProfileInput, observedAt string) (string, boo
 			}
 		}
 	}
-	// 2. Fallback to deterministic ID lookup.
+	// 2. Fallback to deterministic ID or case-insensitive natural_key lookup.
 	id := RecordID("profiles", natKey)
 	if rec == nil {
-		if pRec, err := tx.FindRecordById("profiles", id); err == nil && pRec != nil {
-			rec = pRec
-		}
+		rec = findRecordByIDOrNaturalKey(tx, "profiles", id, natKey)
 	}
 	// 2b. Fallback to unambiguous same-person match by full_name when identity
 	// is split between a Voyager member_urn / opaque ACoAA... ID and a vanity slug.
@@ -660,8 +709,16 @@ func upsertProfile(tx core.App, in ProfileInput, observedAt string) (string, boo
 	mergeText(rec, "location", strings.TrimSpace(in.Location), allowReplace)
 	mergeText(rec, "current_company", cleanCompany, allowReplace)
 	mergeText(rec, "current_title", strings.TrimSpace(in.CurrentTitle), allowReplace)
-	// Always prefer a fuller untruncated About over a shorter truncated one.
+	// Always prefer a fuller untruncated About over a shorter truncated one,
+	// and never store LinkedIn global footer links ("Accessibility / Talent Solutions / Ad Choices").
+	if IsLinkedInFooterBoilerplate(cleanAbout) {
+		cleanAbout = ""
+	}
 	existingAbout := strings.TrimSpace(trailingMoreRe.ReplaceAllString(strings.TrimSpace(rec.GetString("about")), ""))
+	if IsLinkedInFooterBoilerplate(existingAbout) {
+		existingAbout = ""
+		rec.Set("about", "")
+	}
 	if cleanAbout != "" && (existingAbout == "" || len(cleanAbout) > len(existingAbout) || (allowReplace && len(cleanAbout) >= len(existingAbout))) {
 		rec.Set("about", cleanAbout)
 	} else if existingAbout != rec.GetString("about") && existingAbout != "" {
@@ -705,6 +762,15 @@ func upsertProfile(tx core.App, in ProfileInput, observedAt string) (string, boo
 	for _, a := range aliases {
 		aRec, err := tx.FindFirstRecordByFilter("profile_aliases", "alias_kind = {:k} && alias_value = {:v}", dbx.Params{"k": a.kind, "v": a.val})
 		if err != nil || aRec == nil {
+			var found struct {
+				ID string `db:"id"`
+			}
+			if qerr := tx.DB().NewQuery(`SELECT id FROM profile_aliases WHERE alias_kind = {:k} AND lower(alias_value) = {:lv} LIMIT 1`).
+				Bind(dbx.Params{"k": a.kind, "lv": strings.ToLower(a.val)}).One(&found); qerr == nil && found.ID != "" {
+				aRec, _ = tx.FindRecordById("profile_aliases", found.ID)
+			}
+		}
+		if aRec == nil {
 			aRec = core.NewRecord(aliasCol)
 			aRec.Id = RecordID("profile_aliases", a.kind+":"+a.val)
 			aRec.Set("profile_id", rec.Id)
@@ -723,6 +789,25 @@ func upsertProfile(tx core.App, in ProfileInput, observedAt string) (string, boo
 		for idx, exp := range in.Experiences {
 			if err := upsertProfileExperience(tx, rec.Id, exp, idx, observedAt); err != nil {
 				return "", false, err
+			}
+		}
+		// When a full /details/experience/ scrape completes with dated experiences, remove any
+		// stale undated stub rows for the same profile that are now superseded by real roles.
+		if in.ExperiencesSynced {
+			hasDated := false
+			for _, exp := range in.Experiences {
+				if strings.TrimSpace(exp.DateRange) != "" {
+					hasDated = true
+					break
+				}
+			}
+			if hasDated {
+				_, _ = tx.DB().NewQuery(`
+					DELETE FROM profile_experiences
+					WHERE profile_id = {:pid}
+					  AND TRIM(COALESCE(date_range, '')) = ''
+					  AND TRIM(COALESCE(description, '')) = ''
+				`).Bind(dbx.Params{"pid": rec.Id}).Execute()
 			}
 		}
 	} else if cleanCompany != "" {
@@ -747,6 +832,9 @@ func upsertProfileExperience(tx core.App, profileID string, in ExperienceInput, 
 		return nil
 	}
 	title := strings.TrimSpace(in.Title)
+	if isMutualHighlightNoise(title) {
+		return nil
+	}
 	companyName := strings.TrimSpace(in.CompanyName)
 	if !isValidCompanyName(companyName) {
 		companyName = ""
@@ -785,16 +873,23 @@ func upsertProfileExperience(tx core.App, profileID string, in ExperienceInput, 
 	natKey := "exp:" + profileID + ":" + ShortHash(strings.ToLower(title), keyCompany, strings.ToLower(dateRange))
 	id := RecordID("profile_experiences", natKey)
 
-	rec, err := tx.FindRecordById("profile_experiences", id)
+	rec := findRecordByIDOrNaturalKey(tx, "profile_experiences", id, natKey)
 	// If we previously created a synthetic current_company stub (no date_range) for the same
 	// (profile_id, organization_id), upgrade it in place when real detailed experience arrives!
-	if (err != nil || rec == nil) && orgID != "" && dateRange != "" {
+	if rec == nil && orgID != "" && dateRange != "" {
 		if stub, serr := tx.FindFirstRecordByFilter("profile_experiences", "profile_id = {:pid} && organization_id = {:oid} && date_range = ''", dbx.Params{"pid": profileID, "oid": orgID}); serr == nil && stub != nil {
 			rec = stub
-			err = nil
 		}
 	}
-	if err != nil || rec == nil {
+	// If we previously stored this exact (profile_id, title, date_range) without a company
+	// (e.g. from an ungrouped nested multi-role scrape), upgrade that row in place now that
+	// we have the reconciled company!
+	if rec == nil && title != "" && dateRange != "" && (companyName != "" || orgID != "") {
+		if orphan, oerr := tx.FindFirstRecordByFilter("profile_experiences", "profile_id = {:pid} && title = {:t} && date_range = {:dr} && company_name = ''", dbx.Params{"pid": profileID, "t": title, "dr": dateRange}); oerr == nil && orphan != nil {
+			rec = orphan
+		}
+	}
+	if rec == nil {
 		rec = core.NewRecord(col)
 		rec.Id = id
 		rec.Set("natural_key", natKey)
@@ -910,7 +1005,7 @@ func ensureConnectionForProfile(tx core.App, profID, defaultSource, observedAt s
 	}
 	natKey := "conn:" + profID
 	id := RecordID("connections", natKey)
-	if existing, err := tx.FindRecordById("connections", id); err == nil && existing != nil {
+	if existing := findRecordByIDOrNaturalKey(tx, "connections", id, natKey); existing != nil {
 		return false, nil
 	}
 	if existing, err := tx.FindFirstRecordByFilter("connections", "profile_id = {:pid}", dbx.Params{"pid": profID}); err == nil && existing != nil {
@@ -956,8 +1051,8 @@ func upsertConnection(tx core.App, in ConnectionInput, defaultSource, observedAt
 
 	natKey := "conn:" + profID
 	id := RecordID("connections", natKey)
-	rec, err := tx.FindRecordById("connections", id)
-	if err != nil || rec == nil {
+	rec := findRecordByIDOrNaturalKey(tx, "connections", id, natKey)
+	if rec == nil {
 		col, err := tx.FindCollectionByNameOrId("connections")
 		if err != nil {
 			return "", false, err
@@ -1017,8 +1112,8 @@ func upsertFollow(tx core.App, in FollowInput, defaultSource, observedAt string)
 
 	natKey := dir + ":" + profID
 	id := RecordID("follows", natKey)
-	rec, err := tx.FindRecordById("follows", id)
-	if err != nil || rec == nil {
+	rec := findRecordByIDOrNaturalKey(tx, "follows", id, natKey)
+	if rec == nil {
 		col, err := tx.FindCollectionByNameOrId("follows")
 		if err != nil {
 			return "", false, err
@@ -1398,8 +1493,8 @@ func upsertPost(tx core.App, in PostInput, defaultSource, observedAt string) (st
 	rec := findExistingPost(tx, postURN, postURL)
 	if rec == nil {
 		id := RecordID("posts", natKey)
-		found, err := tx.FindRecordById("posts", id)
-		if err == nil && found != nil {
+		found := findRecordByIDOrNaturalKey(tx, "posts", id, natKey)
+		if found != nil {
 			rec = found
 		} else {
 			col, err := tx.FindCollectionByNameOrId("posts")
@@ -1605,7 +1700,10 @@ func upsertComment(tx core.App, in CommentInput, observedAt string) (string, boo
 			}
 		}
 	}
-	if err != nil || rec == nil {
+	if rec == nil {
+		rec = findRecordByIDOrNaturalKey(tx, "comments", id, natKey)
+	}
+	if rec == nil {
 		col, err := tx.FindCollectionByNameOrId("comments")
 		if err != nil {
 			return "", false, err
@@ -1808,8 +1906,8 @@ func upsertConversation(tx core.App, in ConversationInput, observedAt string) (s
 		}
 	}
 
-	rec, err := tx.FindRecordById("conversations", id)
-	if err != nil || rec == nil {
+	rec := findRecordByIDOrNaturalKey(tx, "conversations", id, convKey)
+	if rec == nil {
 		col, err := tx.FindCollectionByNameOrId("conversations")
 		if err != nil {
 			return "", false, err
@@ -1821,7 +1919,11 @@ func upsertConversation(tx core.App, in ConversationInput, observedAt string) (s
 		rec.Set("participant_profile_ids_json", "[]")
 		rec.Set("first_seen_at", observedAt)
 	}
-	setIfNonEmpty(rec, "title", strings.TrimSpace(in.Title))
+	if cleanTitle := MergeParticipantNames("", strings.TrimSpace(in.Title)); cleanTitle != "" {
+		setIfNonEmpty(rec, "title", cleanTitle)
+	} else if t := strings.TrimSpace(in.Title); t != "" && !LooksLikeHeadlineFragment(t) {
+		setIfNonEmpty(rec, "title", t)
+	}
 	names := strings.TrimSpace(in.ParticipantNames)
 	if names == "" && len(pNames) > 0 {
 		names = strings.Join(pNames, ", ")
@@ -1957,6 +2059,9 @@ func upsertMessage(tx core.App, in MessageInput, defaultSource, observedAt strin
 		}
 	}
 	if rec == nil {
+		rec = findRecordByIDOrNaturalKey(tx, "messages", id, natKey)
+	}
+	if rec == nil {
 		rec = findMatchingMessageInConversation(tx, convID, body, strings.TrimSpace(in.SenderName), strings.TrimSpace(in.SentAt), evURN)
 	}
 	isNew := rec == nil
@@ -2061,8 +2166,8 @@ func upsertNotification(tx core.App, in NotificationInput, observedAt string) (s
 	}
 
 	id := RecordID("notifications", natKey)
-	rec, err := tx.FindRecordById("notifications", id)
-	if err != nil || rec == nil {
+	rec := findRecordByIDOrNaturalKey(tx, "notifications", id, natKey)
+	if rec == nil {
 		col, err := tx.FindCollectionByNameOrId("notifications")
 		if err != nil {
 			return "", false, err
@@ -2087,9 +2192,6 @@ func upsertNotification(tx core.App, in NotificationInput, observedAt string) (s
 	if oa := strings.TrimSpace(in.OccurredAt); oa != "" && (rec.GetString("occurred_at") == "" || in.OccurredPrecision == "exact") {
 		rec.Set("occurred_at", oa)
 		setIfNonEmpty(rec, "occurred_precision", in.OccurredPrecision)
-	}
-	if in.IsRead {
-		rec.Set("is_read", true)
 	}
 	rec.Set("first_seen_at", MinTimestamp(rec.GetString("first_seen_at"), observedAt))
 	rec.Set("last_seen_at", MaxTimestamp(rec.GetString("last_seen_at"), observedAt))

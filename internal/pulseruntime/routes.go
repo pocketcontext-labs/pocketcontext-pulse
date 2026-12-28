@@ -205,6 +205,17 @@ func registerIngestRoutes(e *core.ServeEvent) {
 		if !ok {
 			return re.UnauthorizedError("Valid ingest token or owner session required.", nil)
 		}
+		if knownKind := strings.ToLower(strings.TrimSpace(re.Request.URL.Query().Get("known"))); knownKind != "" {
+			slugs, total, err := listKnownProfileSlugsForSync(re.App, knownKind)
+			if err != nil {
+				return writeAPIError(re, err)
+			}
+			return re.JSON(http.StatusOK, map[string]any{
+				"kind":  knownKind,
+				"total": total,
+				"slugs": slugs,
+			})
+		}
 		rawURL := strings.TrimSpace(re.Request.URL.Query().Get("url"))
 		if rawURL != "" {
 			consumeRaw := strings.ToLower(strings.TrimSpace(re.Request.URL.Query().Get("consume")))

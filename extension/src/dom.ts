@@ -10,6 +10,7 @@ import {
   parseRoleFromHeadline,
   type ProfileIdentityHint,
   type StructuredBatch,
+  type StructuredCatchupEvent,
   type StructuredComment,
   type StructuredConnection,
   type StructuredConversation,
@@ -350,13 +351,17 @@ function looksLikeLocation(line: string): boolean {
 function isCompanyLogoURL(src: string): boolean {
   if (!src || !src.startsWith("https://media.licdn.com/dms/image/")) return false;
   const low = src.toLowerCase();
+  if (low.includes("company-logo") || low.includes("school-logo") || low.includes("org-logo")) {
+    return true;
+  }
   if (
     low.includes("profile-") ||
     low.includes("background") ||
     low.includes("feedshare") ||
     low.includes("article-cover") ||
     low.includes("document-images") ||
-    low.includes("hero") ||
+    low.includes("hero-image") ||
+    low.includes("hero_image") ||
     low.includes("banner")
   ) {
     return false;
@@ -388,6 +393,39 @@ function cleanCompanyLogoAlt(alt: string): string {
   return s;
 }
 
+const LINKEDIN_FOOTER_MARKERS = [
+  "accessibility",
+  "talent solutions",
+  "community guidelines",
+  "marketing solutions",
+  "privacy & terms",
+  "ad choices",
+  "sales solutions",
+  "safety center",
+  "linkedin corporation",
+  "small business",
+];
+
+function isLinkedInFooterBoilerplate(text: string): boolean {
+  const low = (text || "").toLowerCase();
+  if (!low) return false;
+  let hits = 0;
+  for (const m of LINKEDIN_FOOTER_MARKERS) {
+    if (low.includes(m)) {
+      hits++;
+      if (hits >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function isInsideNonContentChrome(el: Element): boolean {
+  if (typeof el.closest === "function") {
+    return el.closest("footer, nav, aside, a") !== null;
+  }
+  return false;
+}
+
 function findSectionByHeading(
   main: Element,
   headings: string[],
@@ -396,8 +434,10 @@ function findSectionByHeading(
   const want = new Set(headings.map((h) => h.toLowerCase()));
   const sections = Array.from(main.querySelectorAll("section"));
   for (const sec of sections) {
+    if (typeof sec.closest === "function" && sec.closest("footer, nav, aside")) continue;
     const headingEls = Array.from(sec.querySelectorAll("h2, h3, span, p")).slice(0, 12);
     for (const h of headingEls) {
+      if (isInsideNonContentChrome(h)) continue;
       const txt = cleanWhitespace(getElementText(h)).toLowerCase();
       if (want.has(txt)) {
         if (!validator || validator(sec)) return sec;
@@ -408,11 +448,14 @@ function findSectionByHeading(
   const headingCandidates = Array.from(main.querySelectorAll("h2, h3, p, span"));
   for (const h of headingCandidates) {
     if (h.children && h.children.length > 1) continue;
+    if (isInsideNonContentChrome(h)) continue;
     const txt = cleanWhitespace(getElementText(h)).toLowerCase();
     if (!want.has(txt)) continue;
     let cur: Element | null = h.parentElement;
     let fallback: Element | null = null;
     for (let d = 0; d < 8 && cur && cur !== main; d++) {
+      const tag = (cur.tagName || "").toLowerCase();
+      if (tag === "footer" || tag === "nav" || tag === "aside") break;
       const len = getElementText(cur).length;
       // Avoid swallowing the entire profile page (<main> wrapper with >18k chars or multiple sections).
       if (len > 18000) break;
@@ -429,7 +472,14 @@ function findSectionByHeading(
 }
 
 function extractAboutText(main: Element): string {
-  const sec = findSectionByHeading(main, ["About", "Informazioni"]);
+  const sec = findSectionByHeading(
+    main,
+    ["About", "Informazioni"],
+    (el) => {
+      const txt = getElementText(el);
+      return txt.length > 20 && !isLinkedInFooterBoilerplate(txt);
+    },
+  );
   if (!sec) return "";
   const rawLines = getCleanLinesPreserveParagraphs(sec, 80);
   const kept: string[] = [];
@@ -452,6 +502,7 @@ function extractAboutText(main: Element): string {
   }
   while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
   const text = kept.join("\n").trim();
+  if (isLinkedInFooterBoilerplate(text)) return "";
   return text.length >= 10 ? text.slice(0, 4000) : "";
 }
 
@@ -459,9 +510,18 @@ const EXP_DATE_RANGE_RE =
   /^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|gen(?:naio)?|feb(?:braio)?|mar(?:zo)?|apr(?:ile)?|mag(?:gio)?|giu(?:gno)?|lug(?:lio)?|ago(?:sto)?|set(?:tembre)?|ott(?:obre)?|nov(?:embre)?|dic(?:embre)?|mär(?:z)?|mai|okt(?:ober)?|dez(?:ember)?)\s+)?\d{4}\s*[-–—]\s*(?:present|presente|attuale|heute|aktuell|(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|gen(?:naio)?|feb(?:braio)?|mar(?:zo)?|apr(?:ile)?|mag(?:gio)?|giu(?:gno)?|lug(?:lio)?|ago(?:sto)?|set(?:tembre)?|ott(?:obre)?|nov(?:embre)?|dic(?:embre)?|mär(?:z)?|mai|okt(?:ober)?|dez(?:ember)?)\s+)?\d{4})(?:\s*[·•]\s*.+)?$/i;
 
 const EXP_EMPLOYMENT_TYPES_RE =
-  /^(?:full-?time|part-?time|contract|self-?employed|freelance|internship|apprenticeship|seasonal|temporary|a tempo pieno|part time|contratto|lavoratore autonomo|tirocinio)$/i;
+  /^(?:full-?time|part-?time|contract|self-?employed|freelance|internship|apprenticeship|seasonal|temporary|career\s+break|a tempo pieno|part time|contratto|lavoratore autonomo|tirocinio|pausa di carriera)$/i;
 
 const EXP_WORK_MODE_RE = /^(?:remote|on-?site|hybrid|da remoto|in sede|ibrido)$/i;
+
+const MUTUAL_HIGHLIGHT_RE =
+  /^(?:you\s+both\b|you\s+and\s+.+\b(?:worked|studied|attended|know|follow)\b|both\s+of\s+you\b|entrambi\s+|tu\s+e\s+.+\b(?:avete|lavorato|studiato)\b|\d+\s+mutual\s+connections?\b|mutual\s+connections?\b|highlights?$)/i;
+
+function isMutualHighlightText(text: string): boolean {
+  const s = cleanWhitespace(text);
+  if (!s) return false;
+  return MUTUAL_HIGHLIGHT_RE.test(s);
+}
 
 function parseExperienceDateLine(line: string): { dateRange: string; duration?: string; isCurrent: boolean } | null {
   if (!EXP_DATE_RANGE_RE.test(line.trim())) return null;
@@ -498,56 +558,71 @@ function parseExperienceSkillsLine(line: string): string[] | null {
  * (either the Experience section on `/in/<slug>/` or `<main>` on `/in/<slug>/details/experience/`).
  */
 function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
-  // Identify individual experience cards inside the Experience container.
-  let rawCards: Element[] = Array.from(sec.querySelectorAll("li")).filter((li) => {
-    const lines = getCleanLines(li, 25);
+  // 1. Collect leaf-most <li> items containing an experience date range.
+  const allDateLis: Element[] = Array.from(sec.querySelectorAll("li")).filter((li) => {
+    const lines = getCleanLines(li, 40);
     return lines.some((l) => EXP_DATE_RANGE_RE.test(l));
   });
+  const liCards: Element[] = allDateLis.filter(
+    (li) => !allDateLis.some((other) => other !== li && li.contains(other)),
+  );
 
-  // Keep leaf-most <li> items (when LinkedIn groups multi-role companies in an outer <li> with nested <li> roles).
-  if (rawCards.length > 0) {
-    rawCards = rawCards.filter((li) => !rawCards.some((other) => other !== li && li.contains(other)));
-  }
-
-  // Fallback for Flagship Web SDUI where Experience entries are <div> cards instead of <li>.
-  if (rawCards.length === 0) {
-    const foundCards = new Set<Element>();
-    for (const el of Array.from(sec.querySelectorAll("span, p, div"))) {
-      if (el.children.length > 1) continue;
-      const txt = cleanWhitespace(getElementText(el));
-      if (!EXP_DATE_RANGE_RE.test(txt)) continue;
-      // Walk up to the largest ancestor inside `sec` containing ONLY this single date range.
-      let best: Element = el;
-      let cur: Element | null = el.parentElement;
-      for (let d = 0; d < 10 && cur && cur !== sec; d++) {
-        const curLines = getCleanLines(cur, 30);
-        const dateLineCount = curLines.filter((l) => EXP_DATE_RANGE_RE.test(l)).length;
-        if (dateLineCount > 1) break;
-        best = cur;
-        cur = cur.parentElement;
-      }
-      foundCards.add(best);
+  // 2. ALSO scan for non-<li> date-anchored cards (Flagship Web SDUI often renders
+  // single-role experiences as <div> cards alongside nested <ul><li> multi-role companies!).
+  const divCards = new Set<Element>();
+  for (const el of Array.from(sec.querySelectorAll("span, p, div"))) {
+    if (el.children.length > 1) continue;
+    const txt = cleanWhitespace(getElementText(el));
+    if (!EXP_DATE_RANGE_RE.test(txt)) continue;
+    if (liCards.some((li) => li.contains(el))) continue;
+    // Walk up to the largest ancestor inside `sec` containing ONLY this single date range.
+    let best: Element = el;
+    let cur: Element | null = el.parentElement;
+    for (let d = 0; d < 10 && cur && cur !== sec; d++) {
+      // Never swallow an existing <li> role card from another experience.
+      if (liCards.some((li) => cur!.contains(li))) break;
+      const curLines = getCleanLines(cur, 80);
+      const dateLineCount = curLines.filter((l) => EXP_DATE_RANGE_RE.test(l)).length;
+      if (dateLineCount > 1) break;
+      best = cur;
+      cur = cur.parentElement;
     }
-    rawCards = Array.from(foundCards).filter(
-      (c) => !Array.from(foundCards).some((other) => other !== c && c.contains(other)),
-    );
+    divCards.add(best);
   }
+
+  const combined = [...liCards, ...Array.from(divCards)];
+  const rawCards = combined.filter(
+    (c, idx) =>
+      combined.indexOf(c) === idx &&
+      !combined.some((other) => other !== c && c.contains(other)),
+  );
+
+  // Preserve visual document order so current/most-recent roles stay first.
+  rawCards.sort((a, b) => {
+    if (a === b || typeof a.compareDocumentPosition !== "function") return 0;
+    const pos = a.compareDocumentPosition(b);
+    if (pos & 4) return -1; // Node.DOCUMENT_POSITION_FOLLOWING
+    if (pos & 2) return 1; // Node.DOCUMENT_POSITION_PRECEDING
+    return 0;
+  });
 
   const out: StructuredExperience[] = [];
   const seen = new Set<string>();
 
   for (const card of rawCards) {
-    const rawLines = getCleanLinesPreserveParagraphs(card, 40);
+    const rawLines = getCleanLinesPreserveParagraphs(card, 120);
     const lines = rawLines.filter((l) => l !== "");
     if (lines.length < 2) continue;
 
-    // Locate the date range line index.
+    // Locate the date range line index inside both `lines` (compact) and `rawLines` (with paragraph breaks).
     const dateIdx = lines.findIndex((l) => EXP_DATE_RANGE_RE.test(l));
     if (dateIdx < 1) continue;
     const dateParsed = parseExperienceDateLine(lines[dateIdx]);
     if (!dateParsed) continue;
+    const rawDateIdx = rawLines.findIndex((l) => EXP_DATE_RANGE_RE.test(l));
 
-    // Look for company link & logo on the card (or immediate parent <li>/<div> if grouped under a multi-role company).
+    // Look for company link & logo on the card, or walk up ancestors (up to 6 levels inside `sec`)
+    // to find a grouped multi-role company wrapper (e.g. Delivery Hero header + nested roles).
     let companySlug = "";
     let companyUrl = "";
     let companyLogoUrl = findCompanyLogoInContainer(card);
@@ -557,27 +632,36 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
     const outerLi = typeof card.closest === "function" ? card.parentElement?.closest("li") : null;
     if (outerLi && sec.contains(outerLi) && outerLi !== card) {
       searchLinkContainers.push(outerLi);
-    } else if (card.parentElement && sec.contains(card.parentElement) && card.parentElement !== sec) {
-      // Flagship Web SDUI groups multi-role company entries inside a parent <div>.
-      const parentSlugs = new Set<string>();
-      for (const a of Array.from(card.parentElement.querySelectorAll('a[href*="/company/"], a[href*="/school/"]'))) {
-        const s = extractCompanySlugFromHref(a.getAttribute("href") || "").slug;
-        if (s) parentSlugs.add(s);
-      }
-      if (parentSlugs.size === 1) {
-        searchLinkContainers.push(card.parentElement);
-      }
     }
+    let anc: Element | null = card.parentElement;
+    let bestGroupAnc: Element | null = null;
+    for (let depth = 0; depth < 6 && anc && anc !== sec; depth++) {
+      const ancSlugs = new Set<string>();
+      for (const a of Array.from(anc.querySelectorAll('a[href*="/company/"], a[href*="/school/"]'))) {
+        const s = extractCompanySlugFromHref(a.getAttribute("href") || "").slug;
+        if (s) ancSlugs.add(s);
+      }
+      if (ancSlugs.size > 1) break;
+      if (ancSlugs.size === 1) {
+        bestGroupAnc = anc;
+      }
+      anc = anc.parentElement;
+    }
+    if (bestGroupAnc && !searchLinkContainers.includes(bestGroupAnc)) {
+      searchLinkContainers.push(bestGroupAnc);
+    }
+
     for (const box of searchLinkContainers) {
       for (const a of Array.from(box.querySelectorAll('a[href*="/company/"], a[href*="/school/"]'))) {
         const parsed = extractCompanySlugFromHref(a.getAttribute("href") || "");
         if (parsed.slug) {
+          const nameCand = extractFirstLineName(a);
+          if (isMutualHighlightText(nameCand)) continue;
           if (!companySlug) {
             companySlug = parsed.slug;
             companyUrl = parsed.url;
           }
           if (!groupedCompanyName && box !== card) {
-            const nameCand = extractFirstLineName(a);
             if (nameCand && nameCand.length >= 2 && nameCand.length <= 90 && !isSkippableLine(nameCand)) {
               groupedCompanyName = nameCand;
             }
@@ -585,11 +669,18 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
         }
       }
       if (!groupedCompanyName && box !== card) {
-        const boxLines = getCleanLines(box, 12).filter(
-          (l) => !isSkippableLine(l) && !EXP_DATE_RANGE_RE.test(l) && !EXP_EMPLOYMENT_TYPES_RE.test(l),
+        const boxLines = getCleanLines(box, 16).filter(
+          (l) =>
+            !isSkippableLine(l) &&
+            !isMutualHighlightText(l) &&
+            !EXP_DATE_RANGE_RE.test(l) &&
+            !EXP_EMPLOYMENT_TYPES_RE.test(l),
         );
         if (boxLines.length > 0 && boxLines[0] !== lines[0] && boxLines[0].length >= 2 && boxLines[0].length <= 90) {
-          groupedCompanyName = boxLines[0].split(/\s*[·•]\s*/)[0]?.trim() || "";
+          const cand = boxLines[0].split(/\s*[·•]\s*/)[0]?.trim() || "";
+          if (cand && !isMutualHighlightText(cand)) {
+            groupedCompanyName = cand;
+          }
         }
       }
       if (!companyLogoUrl) {
@@ -599,7 +690,7 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
     }
 
     // Parse title & company lines above `dateIdx`.
-    const headerLines = lines.slice(0, dateIdx).filter((l) => !isSkippableLine(l));
+    const headerLines = lines.slice(0, dateIdx).filter((l) => !isSkippableLine(l) && !isMutualHighlightText(l));
     if (headerLines.length === 0) continue;
 
     const title = headerLines[0].trim();
@@ -622,18 +713,25 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
     if (!companyName && groupedCompanyName) {
       companyName = groupedCompanyName;
     }
-    if (!title || title.length > 140) continue;
-    if (EXP_WORK_MODE_RE.test(companyName) || EXP_EMPLOYMENT_TYPES_RE.test(companyName)) {
+    if (!title || title.length > 140 || isMutualHighlightText(title)) continue;
+    if (EXP_WORK_MODE_RE.test(companyName) || EXP_EMPLOYMENT_TYPES_RE.test(companyName) || isMutualHighlightText(companyName)) {
       companyName = "";
     }
 
-    // Parse location, description, and skills lines after `dateIdx`.
+    // Parse location, description (preserving paragraph breaks), and skills lines after `rawDateIdx`.
     let location = "";
     const descLines: string[] = [];
     const skills: string[] = [];
+    const startAfterDate = rawDateIdx >= 0 ? rawDateIdx + 1 : dateIdx + 1;
+    const tailLines = rawDateIdx >= 0 ? rawLines.slice(startAfterDate) : lines.slice(startAfterDate);
 
-    for (let i = dateIdx + 1; i < lines.length; i++) {
-      const line = lines[i];
+    for (const line of tailLines) {
+      if (line === "") {
+        if (descLines.length > 0 && descLines[descLines.length - 1] !== "") {
+          descLines.push("");
+        }
+        continue;
+      }
       const low = line.toLowerCase();
       if (
         isSkippableLine(line) ||
@@ -665,6 +763,9 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
         descLines.push(cleanDesc);
       }
     }
+    while (descLines.length > 0 && descLines[descLines.length - 1] === "") {
+      descLines.pop();
+    }
 
     const key = `${title.toLowerCase()}|${companyName.toLowerCase()}|${dateParsed.dateRange.toLowerCase()}`;
     if (seen.has(key)) continue;
@@ -680,7 +781,7 @@ function extractExperiencesFromContainer(sec: Element): StructuredExperience[] {
       date_range: dateParsed.dateRange,
       duration: dateParsed.duration,
       location: location || undefined,
-      description: descLines.length > 0 ? descLines.join("\n").slice(0, 3000) : undefined,
+      description: descLines.length > 0 ? descLines.join("\n").slice(0, 4000) : undefined,
       skills: skills.length > 0 ? skills : undefined,
       is_current: dateParsed.isCurrent,
     });
@@ -874,7 +975,13 @@ export function extractProfileFromDOM(
     const parsed = extractCompanySlugFromHref(a.getAttribute("href") || "");
     if (!parsed.slug) continue;
     const nameCand = extractFirstLineName(a);
-    if (nameCand && nameCand.length >= 2 && nameCand.length <= 90 && !isSkippableLine(nameCand)) {
+    if (
+      nameCand &&
+      nameCand.length >= 2 &&
+      nameCand.length <= 90 &&
+      !isSkippableLine(nameCand) &&
+      !isMutualHighlightText(nameCand)
+    ) {
       topCardCompany = nameCand;
       topCardCompanySlug = parsed.slug;
       topCardCompanyUrl = parsed.url;
@@ -1523,7 +1630,7 @@ function isEngagementLine(s: string): boolean {
 /**
  * Passively extracts rich LinkedIn-style notification cards from `/notifications/`.
  * Captures headline, quoted comment/post preview boxes, engagement counts,
- * relative timestamp, target URL, actor, and unread status.
+ * relative timestamp, target URL, and actor.
  */
 export function extractNotificationsFromDOM(
   doc: Document,
@@ -1659,16 +1766,6 @@ export function extractNotificationsFromDOM(
       }
     }
 
-    // Detect unread state conservatively from aria-label / unread dot / class hints.
-    const cardAria = (card.getAttribute("aria-label") || "").toLowerCase();
-    const cardClass = (card.getAttribute("class") || "").toLowerCase();
-    const hasUnreadEl =
-      cardAria.includes("unread") ||
-      cardAria.includes("non letta") ||
-      cardClass.includes("unread") ||
-      Boolean(card.querySelector('[aria-label*="unread" i], [aria-label*="non lett" i], [class*="unread" i]'));
-    const isRead = !hasUnreadEl;
-
     const occurredAt = timeToken ? parseRelativeTime(timeToken, nowMs) : "";
     const kind = classifyNotificationKind(headline);
 
@@ -1699,7 +1796,6 @@ export function extractNotificationsFromDOM(
       target_url: targetUrl || undefined,
       occurred_at: occurredAt || undefined,
       occurred_precision: occurredAt ? "approx" : undefined,
-      is_read: isRead,
     });
   }
 
@@ -1930,8 +2026,14 @@ export function extractMessagesFromDOM(
     }
   }
 
-  const headerNameEl = doc.querySelector(".msg-entity-lockup__entity-title, .msg-thread__link-to-profile, h2.msg-overlay-bubble-header__title");
-  const activeTitle = headerNameEl ? cleanWhitespace(getElementText(headerNameEl)) : "";
+  const headerNameEl =
+    doc.querySelector(".msg-entity-lockup__entity-title, h2.msg-overlay-bubble-header__title") ||
+    doc.querySelector(".msg-thread__link-to-profile h1, .msg-thread__link-to-profile h2, .msg-thread__link-to-profile h3") ||
+    doc.querySelector(".msg-thread__link-to-profile");
+  let activeTitle = headerNameEl ? extractFirstLineName(headerNameEl) : "";
+  if (activeTitle.includes("|") || activeTitle.length > 65) {
+    activeTitle = "";
+  }
 
   if (activeConvUrn) {
     const msgItems = Array.from(doc.querySelectorAll(".msg-s-message-list__event, .msg-s-event-listitem"));
@@ -2044,28 +2146,73 @@ export function extractOrganizationFromDOM(
     if (tagline && industry) break;
   }
 
-  // Look for an external website link inside the top card or About section.
+  // On /company/<slug>/about/, LinkedIn also renders structured <dt>/<dd> metadata
+  // (Website, Industry, Overview) inside the About section.
   let website = "";
-  for (const a of Array.from(main.querySelectorAll("a[href]"))) {
-    const href = (a.getAttribute("href") || "").trim();
-    if (!/^https?:\/\//i.test(href)) continue;
-    try {
-      const u = new URL(href);
-      const host = u.hostname.toLowerCase();
-      if (host.endsWith("linkedin.com") || host.endsWith("licdn.com")) continue;
-      const label = cleanWhitespace(getElementText(a)).toLowerCase();
-      if (
-        label.includes("visit website") ||
-        label.includes("visita il sito") ||
-        label.includes("website") ||
-        label.includes(host.replace(/^www\./, "")) ||
-        !website
-      ) {
-        website = href;
-        if (label.includes("website") || label.includes("sito")) break;
+  for (const dt of Array.from(main.querySelectorAll("dt"))) {
+    const dtLabel = cleanWhitespace(getElementText(dt)).toLowerCase();
+    const dd = dt.nextElementSibling;
+    if (!dd || dd.tagName.toLowerCase() !== "dd") continue;
+    const ddText = cleanWhitespace(getElementText(dd));
+    if (!ddText) continue;
+    if (!industry && (dtLabel === "industry" || dtLabel === "settore")) {
+      if (ddText.length >= 2 && ddText.length <= 100) industry = ddText;
+    }
+    if (!website && (dtLabel === "website" || dtLabel === "sito web")) {
+      const a = dd.querySelector("a[href]");
+      const href = (a?.getAttribute("href") || ddText).trim();
+      if (/^https?:\/\//i.test(href)) {
+        try {
+          const u = new URL(href);
+          if (!u.hostname.toLowerCase().endsWith("linkedin.com")) {
+            website = href;
+          }
+        } catch {
+          // ignore
+        }
       }
-    } catch {
-      // ignore malformed URL
+    }
+  }
+
+  // Look for an external website link inside the top card or About section.
+  if (!website) {
+    for (const a of Array.from(main.querySelectorAll("a[href]"))) {
+      const href = (a.getAttribute("href") || "").trim();
+      if (!/^https?:\/\//i.test(href)) continue;
+      try {
+        const u = new URL(href);
+        const host = u.hostname.toLowerCase();
+        if (host.endsWith("linkedin.com") || host.endsWith("licdn.com")) continue;
+        const label = cleanWhitespace(getElementText(a)).toLowerCase();
+        if (
+          label.includes("visit website") ||
+          label.includes("visita il sito") ||
+          label.includes("website") ||
+          label.includes(host.replace(/^www\./, "")) ||
+          !website
+        ) {
+          website = href;
+          if (label.includes("website") || label.includes("sito")) break;
+        }
+      } catch {
+        // ignore malformed URL
+      }
+    }
+  }
+
+  // Fallback tagline from About Overview paragraph if top card had no tagline.
+  if (!tagline) {
+    for (const h of Array.from(main.querySelectorAll("h2, h3"))) {
+      const heading = cleanWhitespace(getElementText(h)).toLowerCase();
+      if (heading === "overview" || heading === "panoramica") {
+        const sec = h.closest("section") || h.parentElement;
+        const p = sec?.querySelector("p");
+        const pText = p ? cleanWhitespace(getElementText(p)) : "";
+        if (pText.length >= 12) {
+          tagline = pText.slice(0, 280);
+          break;
+        }
+      }
     }
   }
 
@@ -3506,6 +3653,224 @@ export function extractCreatorPostsFromDOM(
   return Array.from(byKey.values());
 }
 
+function classifyCatchupCategory(
+  pageUrl: string,
+  headline: string,
+  suggestedMessage: string,
+): StructuredCatchupEvent["category"] {
+  const lowUrl = pageUrl.toLowerCase();
+  const low = `${headline} ${suggestedMessage}`.toLowerCase();
+  if (low.includes("birthday") || low.includes("compleanno")) return "birthday";
+  if (
+    low.includes("anniversary") ||
+    low.includes("anniversario") ||
+    (/\bcompleted\s+\d+\s+years?\b/i.test(low) && low.includes(" at "))
+  ) {
+    return "work_anniversary";
+  }
+  if (
+    low.includes("new position") ||
+    low.includes("new role") ||
+    low.includes("started a new") ||
+    low.includes("promoted") ||
+    low.includes("nuova posizione")
+  ) {
+    return "job_change";
+  }
+  if (
+    low.includes("graduated") ||
+    low.includes("degree") ||
+    low.includes("education") ||
+    low.includes("university") ||
+    low.includes("laureat")
+  ) {
+    return "education";
+  }
+  if (lowUrl.includes("/catch-up/birthdays")) return "birthday";
+  if (lowUrl.includes("/catch-up/work_anniversaries")) return "work_anniversary";
+  if (lowUrl.includes("/catch-up/job_changes")) return "job_change";
+  if (lowUrl.includes("/catch-up/education")) return "education";
+  return "other";
+}
+
+function parseCatchupEventDate(headline: string, nowMs: number): string {
+  const m = /\bon\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s+(\d{4}))?/i.exec(headline);
+  if (!m) return "";
+  const months: Record<string, number> = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+  };
+  const mo = months[m[1].toLowerCase()];
+  const day = Number.parseInt(m[2], 10);
+  const year = m[3] ? Number.parseInt(m[3], 10) : new Date(nowMs).getUTCFullYear();
+  if (!mo || !Number.isFinite(day) || day < 1 || day > 31) return "";
+  return `${year}-${String(mo).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * Passively extracts milestone cards (job changes, birthdays, work anniversaries,
+ * education) and LinkedIn's stock suggested message prompts from `/mynetwork/catch-up/...`.
+ */
+export function extractCatchupEventsFromDOM(
+  doc: Document,
+  pageUrl: string,
+  lookupIdentity: IdentityLookup = lookupProfileIdentity,
+  nowMs = Date.now(),
+): { catchupEvents: StructuredCatchupEvent[]; profiles: StructuredProfile[] } {
+  const catchupEvents: StructuredCatchupEvent[] = [];
+  const profiles: StructuredProfile[] = [];
+  if (!pageUrl.toLowerCase().includes("/mynetwork/catch-up")) {
+    return { catchupEvents, profiles };
+  }
+
+  const main = doc.querySelector("main") || doc.body;
+  if (!main) return { catchupEvents, profiles };
+
+  const anchors = Array.from(main.querySelectorAll('a[href*="/in/"]'));
+  const seenKeys = new Set<string>();
+
+  for (const a of anchors) {
+    const { slug, url } = extractSlugFromHref(a.getAttribute("href") || "");
+    if (!slug) continue;
+
+    const card = findSingleProfileCard(a, slug, main);
+    const lines = getCleanLines(card, 16);
+    if (lines.length < 2) continue;
+
+    // Extract person display name from profile anchors inside the card.
+    let fullName = "";
+    for (const ca of Array.from(card.querySelectorAll('a[href*="/in/"]'))) {
+      if (extractSlugFromHref(ca.getAttribute("href") || "").slug !== slug) continue;
+      const cand = extractFirstLineName(ca);
+      if (cand && cand.length >= 2 && cand.length <= 80 && !isSkippableLine(cand)) {
+        fullName = cand;
+        break;
+      }
+    }
+    if (!fullName) {
+      fullName = lines[0];
+    }
+    if (!fullName || fullName.length < 2 || fullName.length > 90) continue;
+
+    // Extract stock LinkedIn suggested CTA message (e.g. "Happy belated birthday!", "Congrats on your 9 year anniversary...").
+    let suggestedMessage = "";
+    let targetUrl = "";
+    for (const btn of Array.from(card.querySelectorAll("button, [role='button'], a"))) {
+      const label = cleanWhitespace(getElementText(btn));
+      if (!label || label.length < 4 || label.length > 140) continue;
+      const low = label.toLowerCase();
+      if (
+        low === fullName.toLowerCase() ||
+        low === "like" ||
+        low === "comment" ||
+        low === "more" ||
+        low === "follow" ||
+        low === "dismiss" ||
+        /^\d+$/.test(low)
+      ) {
+        continue;
+      }
+      if (
+        /^(?:happy\b|congrats?\b|say\s+congrats?|wish\b|celebrate\b|send\s+a\s+message|message\b|auguri\b|congratulazioni\b|buon\s+compleanno\b)/i.test(
+          low,
+        )
+      ) {
+        suggestedMessage = label;
+        const href = (btn.getAttribute("href") || "").trim();
+        if (href && !href.includes("/in/")) {
+          targetUrl = href.startsWith("/") ? `https://www.linkedin.com${href}` : href;
+        }
+        break;
+      }
+    }
+
+    // Extract milestone headline line (e.g. "Completed 11 years at Talon.One", "Celebrate Valentine's recent birthday on Dec 26").
+    let headline = "";
+    const numericTokens: number[] = [];
+    for (const line of lines) {
+      const low = line.toLowerCase();
+      if (
+        low === fullName.toLowerCase() ||
+        (suggestedMessage && low === suggestedMessage.toLowerCase()) ||
+        isSkippableLine(line)
+      ) {
+        continue;
+      }
+      if (/^\d{1,5}$/.test(line)) {
+        numericTokens.push(Number.parseInt(line, 10));
+        continue;
+      }
+      if (!headline && line.length >= 6 && line.length <= 240) {
+        headline = line;
+      }
+    }
+    if (!headline) continue;
+
+    // Extract company name if mentioned ("Completed 9 years at kloeckner.i GmbH", "Started a new position at X").
+    let companyName = "";
+    for (const ca of Array.from(card.querySelectorAll('a[href*="/company/"], a[href*="/school/"]'))) {
+      const cand = extractFirstLineName(ca);
+      if (cand && cand.length >= 2 && cand.length <= 90 && !isSkippableLine(cand)) {
+        companyName = cand;
+        break;
+      }
+    }
+    if (!companyName) {
+      const atMatch = /\b(?:at|presso)\s+([^•·\n]{2,80})$/i.exec(headline);
+      if (atMatch && atMatch[1]) {
+        const cand = atMatch[1].replace(/[.,!]+$/, "").trim();
+        if (cand && !/\b(?:on\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i.test(cand)) {
+          companyName = cand;
+        }
+      }
+    }
+
+    const category = classifyCatchupCategory(pageUrl, headline, suggestedMessage);
+    const eventDate = parseCatchupEventDate(headline, nowMs);
+    const dedupKey = `${slug.toLowerCase()}|${category}|${headline.toLowerCase()}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    const hint = lookupIdentity(slug);
+    const split = splitName(fullName);
+    const avatarUrl = findAvatarInContainer(card, fullName);
+    const reactionsCount = numericTokens.length >= 1 ? numericTokens[0] : 0;
+    const commentsCount = numericTokens.length >= 2 ? numericTokens[1] : 0;
+
+    catchupEvents.push({
+      person_profile_urn: hint?.member_urn || undefined,
+      person_public_id: slug,
+      person_profile_url: url,
+      person_name: fullName,
+      person_avatar_url: avatarUrl || undefined,
+      category,
+      headline,
+      company_name: companyName || undefined,
+      suggested_message: suggestedMessage || undefined,
+      event_date: eventDate || undefined,
+      reactions_count: reactionsCount || undefined,
+      comments_count: commentsCount || undefined,
+      target_url: targetUrl || undefined,
+    });
+
+    profiles.push({
+      member_urn: hint?.member_urn || undefined,
+      public_id: slug,
+      profile_url: url,
+      full_name: fullName,
+      first_name: hint?.first_name || split.first,
+      last_name: hint?.last_name || split.last,
+      current_company: companyName || undefined,
+      connection_degree: "1st",
+      avatar_url: avatarUrl || undefined,
+      detail_level: "ref",
+    });
+  }
+
+  return { catchupEvents, profiles };
+}
+
 /**
  * Runs the appropriate strictly passive DOM extractors for the current LinkedIn URL.
  */
@@ -3521,6 +3886,7 @@ export function extractStructuredBatchFromDOM(
     posts: [],
     comments: [],
     notifications: [],
+    catchup_events: [],
     conversations: [],
     messages: [],
   };
@@ -3609,6 +3975,12 @@ export function extractStructuredBatchFromDOM(
   }
   if (msgRes.messages.length > 0) {
     batch.messages!.push(...msgRes.messages);
+  }
+
+  const catchupRes = extractCatchupEventsFromDOM(doc, pageUrl, lookupIdentity);
+  if (catchupRes.catchupEvents.length > 0) {
+    batch.catchup_events!.push(...catchupRes.catchupEvents);
+    batch.profiles.push(...catchupRes.profiles);
   }
 
   // Passively capture visible profile avatars from any /in/<slug>/ card on

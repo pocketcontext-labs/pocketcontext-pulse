@@ -147,19 +147,35 @@ const INLINE_MORE_TEXT_RE = /^(?:…|\.\.\.)?\s*(?:more|see\s+more|show\s+more|a
 const SORT_TRIGGER_RE = /^(?:most\s+relevant|most\s+recent|più\s+rilevanti|più\s+recenti)(?:\s*[▾▼])?$/i;
 const SORT_MOST_RECENT_RE = /^(?:most\s+recent|più\s+recenti)\b/i;
 
-function isFollowListURL(url: string): boolean {
-  return /\/mynetwork\/network-manager\/people-follow\/(?:followers|following)/i.test(url);
+function isConnectionsListURL(url: string): boolean {
+  return /\/mynetwork\/invite-connect\/connections/i.test(url);
 }
 
-function countRenderedProfileLinks(): number {
+function isCatchupListURL(url: string): boolean {
+  return /\/mynetwork\/catch-up/i.test(url);
+}
+
+function isFollowListURL(url: string): boolean {
+  return (
+    isConnectionsListURL(url) ||
+    isCatchupListURL(url) ||
+    /\/mynetwork\/network-manager\/people-follow\/(?:followers|following)/i.test(url)
+  );
+}
+
+function collectRenderedProfileHrefSet(): Set<string> {
   const main = document.querySelector("main") || document.body;
-  if (!main) return 0;
   const seen = new Set<string>();
+  if (!main) return seen;
   for (const a of Array.from(main.querySelectorAll('a[href*="/in/"]'))) {
     const href = (a.getAttribute("href") || "").split("?")[0].split("#")[0].toLowerCase();
     if (href) seen.add(href);
   }
-  return seen.size;
+  return seen;
+}
+
+function countRenderedProfileLinks(): number {
+  return collectRenderedProfileHrefSet().size;
 }
 
 let collectRunning = false;
@@ -495,6 +511,146 @@ function requestMainRescan() {
   }
 }
 
+const LIST_PAGINATION_LABEL_RE =
+  /^(?:load\s+(?:\d+\s+)?more(?:\s+(?:connections?|results?|people|followers?|following))?|show\s+(?:\d+\s+)?more(?:\s+(?:results?|connections?|people|followers?|following))?|see\s+(?:\d+\s+)?more(?:\s+(?:results?|connections?|people|followers?|following))?|view\s+(?:\d+\s+)?more(?:\s+(?:results?|connections?|people))?|carica\s+(?:altri?|altre)(?:\s+(?:risultati|collegamenti|connessioni))?|mostra\s+(?:altri?|altre)(?:\s+(?:risultati|collegamenti|connessioni))?)$/i;
+
+function readExpectedListTotal(kindLabel: string): number {
+  const main = document.querySelector("main") || document.body;
+  if (!main) return 0;
+  const kw =
+    kindLabel === "connections"
+      ? "(?:connections?|collegamenti|connessioni)"
+      : kindLabel === "followers"
+        ? "(?:followers?|follower)"
+        : "(?:following|seguiti)";
+  const re = new RegExp(`^([\\d,.]+)\\s+${kw}\\b`, "i");
+  for (const el of Array.from(main.querySelectorAll<HTMLElement>("h1, h2, h3, header, span, p, div")).slice(0, 120)) {
+    if (el.children.length > 2) continue;
+    const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!txt || txt.length > 60) continue;
+    const m = re.exec(txt);
+    if (m) {
+      const n = Number.parseInt(m[1].replace(/[,.]/g, ""), 10);
+      if (Number.isFinite(n) && n > 0 && n < 500000) return n;
+    }
+  }
+  return 0;
+}
+
+function hasVisibleLoadingSpinner(): boolean {
+  const main = document.querySelector("main") || document.body;
+  if (!main) return false;
+  for (const el of Array.from(
+    main.querySelectorAll<HTMLElement>('[role="progressbar"], [aria-busy="true"], .artdeco-loader'),
+  )) {
+    if (isElementVisible(el)) return true;
+  }
+  return false;
+}
+
+function findListLoadMoreButton(): HTMLElement | null {
+  const main = document.querySelector("main") || document.body;
+  if (!main) return null;
+  // Pass 1: standard buttons, role=button, links (matching text OR aria-label).
+  for (const btn of Array.from(main.querySelectorAll<HTMLElement>("button, [role='button'], a"))) {
+    if (!isElementVisible(btn) || isInsideSidebarOrNav(btn)) continue;
+    const label = (btn.innerText || btn.textContent || "").replace(/\s+/g, " ").trim();
+    const aria = (btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    if ((label && label.length <= 48 && LIST_PAGINATION_LABEL_RE.test(label)) || (aria && aria.length <= 64 && LIST_PAGINATION_LABEL_RE.test(aria))) {
+      return btn;
+    }
+  }
+  // Pass 2: Flagship Web SDUI leaf <span>/<p>/<div> controls rendered without role="button".
+  for (const el of Array.from(main.querySelectorAll<HTMLElement>("span, p, div"))) {
+    if (el.children.length > 1) continue;
+    if (!isElementVisible(el) || isInsideSidebarOrNav(el)) continue;
+    const label = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!label || label.length > 48 || !LIST_PAGINATION_LABEL_RE.test(label)) continue;
+    const target = resolveClickableTarget(el);
+    if (isLikelyInteractive(el) || isLikelyInteractive(target)) {
+      return target;
+    }
+  }
+  const fallback = findNextCommentLoadMoreButton();
+  return fallback ? fallback.el : null;
+}
+
+function getScrollableListContainers(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const mainEl = document.querySelector<HTMLElement>("main");
+  if (!mainEl) return out;
+  if (mainEl.scrollHeight > mainEl.clientHeight + 20) {
+    out.push(mainEl);
+  }
+  for (const el of Array.from(mainEl.querySelectorAll<HTMLElement>("div, section, ul")).slice(0, 160)) {
+    if (el.scrollHeight > el.clientHeight + 80) {
+      const style = window.getComputedStyle(el);
+      if (style.overflowY === "auto" || style.overflowY === "scroll") {
+        out.push(el);
+      }
+    }
+  }
+  return out;
+}
+
+function extractProfileSlugFromHrefFast(href: string): string {
+  const m = /\/in\/([^/?#]+)/i.exec(href);
+  if (!m || !m[1]) return "";
+  try {
+    return decodeURIComponent(m[1]).trim().toLowerCase();
+  } catch {
+    return m[1].trim().toLowerCase();
+  }
+}
+
+function fetchKnownListSlugs(kind: string): Promise<{ total: number; slugs: Set<string> }> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: "PULSE_GET_KNOWN_SLUGS", kind }, (resp) => {
+        void chrome.runtime.lastError;
+        const list: string[] = Array.isArray(resp?.slugs) ? resp.slugs : [];
+        const set = new Set<string>();
+        for (const s of list) {
+          if (typeof s === "string" && s.trim()) set.add(s.trim().toLowerCase());
+        }
+        resolve({ total: Number(resp?.total || set.size), slugs: set });
+      });
+    } catch {
+      resolve({ total: 0, slugs: new Set<string>() });
+    }
+  });
+}
+
+async function scrollAllListContainersDown(nudgeUpFirst: boolean, fastMode = false) {
+  const containers = getScrollableListContainers();
+  if (nudgeUpFirst) {
+    // Nudge slightly up then back down so IntersectionObserver sentinels re-enter the viewport.
+    window.scrollBy({ top: -450, behavior: "instant" as ScrollBehavior });
+    for (const c of containers) {
+      c.scrollTop = Math.max(0, c.scrollTop - 450);
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+
+  if (!fastMode || nudgeUpFirst) {
+    // Bring the last rendered /in/ connection card into view so lazy sentinels right below it trigger.
+    const mainEl = document.querySelector("main") || document.body;
+    if (mainEl) {
+      const links = mainEl.querySelectorAll<HTMLElement>('a[href*="/in/"]');
+      const lastLink = links.length > 0 ? links[links.length - 1] : null;
+      if (lastLink) {
+        lastLink.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
+        await new Promise((r) => setTimeout(r, fastMode ? 60 : 120));
+      }
+    }
+  }
+
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" as ScrollBehavior });
+  for (const c of containers) {
+    c.scrollTop = c.scrollHeight;
+  }
+}
+
 async function runFollowListCollector(maxScrolls: number): Promise<{ cardsSeen: number; batches: number; stopped: boolean }> {
   if (collectRunning) {
     return { cardsSeen: countRenderedProfileLinks(), batches: collectExpanded, stopped: false };
@@ -502,65 +658,196 @@ async function runFollowListCollector(maxScrolls: number): Promise<{ cardsSeen: 
   collectRunning = true;
   collectStopRequested = false;
   collectExpanded = 0;
-  collectMaxExpansions = Math.min(250, Math.max(5, maxScrolls));
-  const isFollowers = window.location.pathname.toLowerCase().includes("/followers");
-  const kindLabel = isFollowers ? "followers" : "following";
-  collectMessage = `Scanning ${kindLabel}…`;
+  collectMaxExpansions = Math.min(500, Math.max(5, maxScrolls));
+  const lowPath = window.location.pathname.toLowerCase();
+  const kindLabel = lowPath.includes("/connections")
+    ? "connections"
+    : lowPath.includes("/catch-up")
+      ? "catch-up"
+      : lowPath.includes("/followers")
+        ? "followers"
+        : "following";
+  collectMessage = `Checking already-synced ${kindLabel}…`;
   const startUrl = window.location.href;
 
-  let lastCount = 0;
+  const seenProfileHrefs = new Set<string>();
   let stagnantRounds = 0;
+  let newCapturedCount = 0;
+  let skippedKnownCount = 0;
+  let consecutiveKnownCount = 0;
+  let pendingNewPages = 0;
 
   try {
-    requestMainRescan();
-    await new Promise((r) => setTimeout(r, 900));
-    lastCount = countRenderedProfileLinks();
+    showPulseSyncToast(`Pulse · Checking synced ${kindLabel}…`, "syncing", { stoppable: true });
+
+    // 1. Fetch already-synced slugs from Pulse so we NEVER re-upload known items
+    //    and can fast-skip already-synced pages (or auto-stop immediately on incremental syncs!).
+    const known =
+      kindLabel === "catch-up"
+        ? { total: 0, slugs: new Set<string>() }
+        : await fetchKnownListSlugs(kindLabel);
+    if (known.slugs.size > 0) {
+      window.postMessage(
+        {
+          source: "pocketcontext-pulse-iso",
+          type: "SEED_KNOWN_LIST_SLUGS",
+          kind: kindLabel,
+          slugs: Array.from(known.slugs),
+        },
+        window.location.origin,
+      );
+    }
+
+    const inspectNewVisibleLinks = (): { addedTotal: number; addedNew: number; addedKnown: number } => {
+      let addedTotal = 0;
+      let addedNew = 0;
+      let addedKnown = 0;
+      for (const h of collectRenderedProfileHrefSet()) {
+        if (seenProfileHrefs.has(h)) continue;
+        seenProfileHrefs.add(h);
+        addedTotal += 1;
+        const slug = extractProfileSlugFromHrefFast(h);
+        if (slug && known.slugs.has(slug)) {
+          addedKnown += 1;
+          skippedKnownCount += 1;
+          consecutiveKnownCount += 1;
+        } else {
+          addedNew += 1;
+          newCapturedCount += 1;
+          consecutiveKnownCount = 0;
+        }
+      }
+      return { addedTotal, addedNew, addedKnown };
+    };
+
+    const initial = inspectNewVisibleLinks();
+    if (initial.addedNew > 0 || known.slugs.size === 0) {
+      requestMainRescan();
+      pendingNewPages += 1;
+    }
+
+    let expectedTotal = readExpectedListTotal(kindLabel);
+    const totalSuffix = () => (expectedTotal > 0 ? ` / ${expectedTotal.toLocaleString()}` : "");
+
+    // On LinkedIn Connections (sorted newest-first), if Pulse already has almost all
+    // connections (allowing a small buffer for deactivated/hibernated accounts that
+    // LinkedIn's header counter still includes), stop as soon as we hit 25 consecutive
+    // already-synced connections — turning daily syncs from minutes into ~2 seconds!
+    const incrementalStopEnabled = () => {
+      if (kindLabel !== "connections" || known.total <= 0) return false;
+      if (expectedTotal === 0) return true;
+      const missingTolerance = Math.max(10, Math.ceil(expectedTotal * 0.02));
+      return known.total >= expectedTotal - missingTolerance;
+    };
+
+    let consecutiveEmptyRounds = 0;
 
     while (!collectStopRequested && collectExpanded < collectMaxExpansions) {
       if (window.location.href !== startUrl) {
         collectMessage = `Stopped: navigated away from ${kindLabel}.`;
         break;
       }
+      if (expectedTotal === 0) {
+        expectedTotal = readExpectedListTotal(kindLabel);
+      }
 
-      // 1. Click "Show more results" / "Load more" pagination button if present (strictly read-only).
-      const btnMatch = findNextCommentLoadMoreButton();
-      if (btnMatch) {
-        btnMatch.el.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
-        await new Promise((r) => setTimeout(r, 250));
-        if (collectStopRequested || window.location.href !== startUrl) break;
-        btnMatch.el.click();
-      } else {
-        // 2. Otherwise scroll to the bottom of the page / scrolling container to trigger infinite scroll.
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" as ScrollBehavior });
-        const mainEl = document.querySelector<HTMLElement>("main");
-        if (mainEl && mainEl.scrollHeight > mainEl.clientHeight + 20) {
-          mainEl.scrollTop = mainEl.scrollHeight;
+      if (incrementalStopEnabled() && consecutiveKnownCount >= 25) {
+        collectMessage =
+          newCapturedCount > 0
+            ? `Up to date! +${newCapturedCount.toLocaleString()} new ${kindLabel} synced (${skippedKnownCount.toLocaleString()} already synced skipped).`
+            : `Already up to date! All recent ${kindLabel} are already in Pulse.`;
+        break;
+      }
+
+      const prevSeenSize = seenProfileHrefs.size;
+      const prevHeight = document.documentElement.scrollHeight;
+      const isFastSkipping = known.slugs.size > 0 && consecutiveKnownCount >= 10;
+
+      // 1. Click "Load more" / "Show more results" pagination button if present (strictly read-only).
+      let loadMoreBtn = findListLoadMoreButton();
+      if (!loadMoreBtn) {
+        // 2. Scroll window + nested scroll containers (with fast-skip speed on known pages
+        //    and up/down nudge on stagnant rounds).
+        await scrollAllListContainersDown(stagnantRounds >= 1, isFastSkipping);
+        if (!isFastSkipping) {
+          await new Promise((r) => setTimeout(r, 150));
         }
+        loadMoreBtn = findListLoadMoreButton();
+      }
+      if (loadMoreBtn && !collectStopRequested && window.location.href === startUrl) {
+        loadMoreBtn.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
+        await new Promise((r) => setTimeout(r, isFastSkipping ? 100 : 180));
+        if (collectStopRequested || window.location.href !== startUrl) break;
+        loadMoreBtn.click();
       }
 
       collectExpanded += 1;
-      collectMessage = `Loading ${kindLabel}: ${lastCount} captured (scroll ${collectExpanded})…`;
 
-      // Wait ~1.5s for LinkedIn to render the next batch of cards.
-      const deadline = Date.now() + 1500;
-      while (Date.now() < deadline && !collectStopRequested) {
-        await new Promise((r) => setTimeout(r, 200));
+      // Event-driven fast wait: poll every 100ms until new cards appear (usually 250-450ms!)
+      // instead of wasting a fixed 1.6s on every single page.
+      const maxWaitMs = stagnantRounds >= 2 ? 2400 : 1600;
+      const waitDeadline = Date.now() + maxWaitMs;
+      let delta = { addedTotal: 0, addedNew: 0, addedKnown: 0 };
+      while (Date.now() < waitDeadline && !collectStopRequested && window.location.href === startUrl) {
+        await new Promise((r) => setTimeout(r, 100));
+        const stepDelta = inspectNewVisibleLinks();
+        delta.addedTotal += stepDelta.addedTotal;
+        delta.addedNew += stepDelta.addedNew;
+        delta.addedKnown += stepDelta.addedKnown;
+        if (delta.addedTotal > 0) {
+          // Give React one brief tick (120ms) to finish mounting the rest of the batch.
+          await new Promise((r) => setTimeout(r, 120));
+          const tail = inspectNewVisibleLinks();
+          delta.addedTotal += tail.addedTotal;
+          delta.addedNew += tail.addedNew;
+          delta.addedKnown += tail.addedKnown;
+          break;
+        }
+      }
+
+      if (delta.addedTotal === 0 && hasVisibleLoadingSpinner() && !collectStopRequested && window.location.href === startUrl) {
+        const extraDeadline = Date.now() + 2400;
+        while (Date.now() < extraDeadline && !collectStopRequested && hasVisibleLoadingSpinner()) {
+          await new Promise((r) => setTimeout(r, 180));
+          const stepDelta = inspectNewVisibleLinks();
+          delta.addedTotal += stepDelta.addedTotal;
+          delta.addedNew += stepDelta.addedNew;
+          delta.addedKnown += stepDelta.addedKnown;
+          if (delta.addedTotal > 0) break;
+        }
       }
       if (collectStopRequested || window.location.href !== startUrl) break;
 
-      requestMainRescan();
-      await new Promise((r) => setTimeout(r, 250));
-
-      const nowCount = countRenderedProfileLinks();
-      if (nowCount > lastCount) {
-        lastCount = nowCount;
-        stagnantRounds = 0;
-      } else {
-        stagnantRounds += 1;
+      // Only run full DOM extraction & flush when brand-new unsynced connections appeared!
+      // When every card on this page is already in Pulse, skip DOM parsing + HTTP completely!
+      if (delta.addedNew > 0) {
+        requestMainRescan();
+        pendingNewPages += 1;
       }
 
-      // Periodically flush captured items so thousands of rows stream cleanly to Pulse.
-      if (collectExpanded % 4 === 0) {
+      if (delta.addedTotal > 0) {
+        stagnantRounds = 0;
+        consecutiveEmptyRounds = 0;
+      } else {
+        consecutiveEmptyRounds += 1;
+        if (document.documentElement.scrollHeight > prevHeight + 40) {
+          stagnantRounds = Math.min(stagnantRounds + 1, 2);
+        } else if (seenProfileHrefs.size === prevSeenSize) {
+          stagnantRounds += 1;
+        }
+      }
+
+      const modeVerb = delta.addedNew === 0 && skippedKnownCount > 0 ? "Fast-skipping known" : `Loading ${kindLabel}`;
+      collectMessage = `${modeVerb}: +${newCapturedCount.toLocaleString()} new · ${skippedKnownCount.toLocaleString()} skipped (${seenProfileHrefs.size.toLocaleString()}${totalSuffix()})…`;
+      showPulseSyncToast(
+        `Pulse · ${modeVerb}: +${newCapturedCount.toLocaleString()} new (${seenProfileHrefs.size.toLocaleString()}${totalSuffix()})`,
+        "syncing",
+        { stoppable: true },
+      );
+
+      // Flush every 3 pages that actually had NEW items (zero wasted flushes during fast-skip!).
+      if (pendingNewPages >= 3) {
+        pendingNewPages = 0;
         try {
           chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" }, () => {
             void chrome.runtime.lastError;
@@ -570,29 +857,35 @@ async function runFollowListCollector(maxScrolls: number): Promise<{ cardsSeen: 
         }
       }
 
-      if (stagnantRounds >= 3) {
-        collectMessage = `Done! Captured ${lastCount} ${kindLabel}.`;
+      // Stop cleanly once 3 consecutive rounds yield 0 new cards (or 5 if we're still well below LinkedIn's header count).
+      // Note: LinkedIn's header total often exceeds renderable cards by a few deactivated/hibernated accounts.
+      const nearEnd = expectedTotal > 0 && seenProfileHrefs.size >= expectedTotal - Math.max(15, Math.ceil(expectedTotal * 0.02));
+      const maxStagnant = nearEnd || expectedTotal === 0 ? 3 : 5;
+      if (stagnantRounds >= maxStagnant || consecutiveEmptyRounds >= maxStagnant + 1) {
+        collectMessage = `Done! +${newCapturedCount.toLocaleString()} new ${kindLabel} (${skippedKnownCount.toLocaleString()} skipped, ${seenProfileHrefs.size.toLocaleString()}${totalSuffix()} total).`;
         break;
       }
     }
 
     if (collectStopRequested) {
-      collectMessage = `Stopped after ${lastCount} ${kindLabel}.`;
+      collectMessage = `Stopped: +${newCapturedCount.toLocaleString()} new ${kindLabel} (${skippedKnownCount.toLocaleString()} skipped).`;
     } else if (collectExpanded >= collectMaxExpansions) {
-      collectMessage = `Captured ${lastCount} ${kindLabel} (${collectExpanded} scrolls).`;
+      collectMessage = `Captured +${newCapturedCount.toLocaleString()} new ${kindLabel} (${seenProfileHrefs.size.toLocaleString()}${totalSuffix()} scanned).`;
     }
 
-    // Final rescan & flush.
-    requestMainRescan();
-    await new Promise((r) => setTimeout(r, 350));
-    try {
-      chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" }, () => {
-        void chrome.runtime.lastError;
-      });
-    } catch {
-      // ignore
+    // Final rescan & flush ONLY if we captured any new unsynced items.
+    if (newCapturedCount > 0 || pendingNewPages > 0) {
+      requestMainRescan();
+      await new Promise((r) => setTimeout(r, 300));
+      await flushNowAndWait(15000);
     }
-    return { cardsSeen: lastCount, batches: collectExpanded, stopped: collectStopRequested };
+    showPulseSyncToast(
+      newCapturedCount > 0
+        ? `Pulse · Synced +${newCapturedCount.toLocaleString()} new ${kindLabel} ✓`
+        : `Pulse · All ${kindLabel} already up to date ✓`,
+      "done",
+    );
+    return { cardsSeen: seenProfileHrefs.size, batches: collectExpanded, stopped: collectStopRequested };
   } finally {
     collectRunning = false;
   }
@@ -966,7 +1259,11 @@ async function expandProfileSectionsAndRescan(): Promise<{ expanded: number }> {
 
 let syncToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-function showPulseSyncToast(message: string, state: "syncing" | "done") {
+function showPulseSyncToast(
+  message: string,
+  state: "syncing" | "done",
+  opts?: { stoppable?: boolean },
+) {
   if (window !== window.top || !document.body) return;
   let el = document.getElementById("pulse-sync-toast");
   if (!el) {
@@ -988,7 +1285,7 @@ function showPulseSyncToast(message: string, state: "syncing" | "done") {
       "transition:opacity 240ms ease",
       "display:flex",
       "align-items:center",
-      "gap:7px",
+      "gap:8px",
     ].join(";");
     document.body.appendChild(el);
   }
@@ -996,10 +1293,45 @@ function showPulseSyncToast(message: string, state: "syncing" | "done") {
     clearTimeout(syncToastTimer);
     syncToastTimer = null;
   }
+  const stoppable = Boolean(opts?.stoppable) && state === "syncing";
+  el.style.pointerEvents = stoppable ? "auto" : "none";
   el.style.background = state === "done" ? "#1f4c38" : "#275d45";
   el.style.color = "#ffffff";
   el.style.opacity = "1";
-  el.textContent = message;
+  el.textContent = "";
+  const textSpan = document.createElement("span");
+  textSpan.textContent = message;
+  el.appendChild(textSpan);
+  if (stoppable) {
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.textContent = "Stop";
+    stopBtn.style.cssText = [
+      "margin-left:4px",
+      "padding:2px 8px",
+      "border-radius:999px",
+      "border:1px solid rgba(255,255,255,0.45)",
+      "background:rgba(255,255,255,0.16)",
+      "color:#ffffff",
+      "font-size:11px",
+      "font-weight:600",
+      "cursor:pointer",
+    ].join(";");
+    stopBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      collectStopRequested = true;
+      try {
+        chrome.runtime.sendMessage({ type: "PULSE_SYNC_SEQUENCE_STOP" }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {
+        // ignore
+      }
+      showPulseSyncToast("Pulse · Sync stopped", "done");
+    });
+    el.appendChild(stopBtn);
+  }
   if (state === "done") {
     syncToastTimer = setTimeout(() => {
       if (el) el.style.opacity = "0";
@@ -1010,23 +1342,89 @@ function showPulseSyncToast(message: string, state: "syncing" | "done") {
   }
 }
 
-async function runRequestedPageSync(kind: string): Promise<{ ok: boolean; kind: string }> {
+function normalizeCompanyMatchName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(inc|llc|ltd|limited|gmbh|s\.?r\.?l\.?|s\.?p\.?a\.?|corp|corporation|co|plc|bv|b\.v\.|ag|sa)\b\.?/gi, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function findMatchingCompanyUrlOnSearchPage(targetName: string): string {
+  const main = document.querySelector("main") || document.body;
+  if (!main) return "";
+  const queryNorm = normalizeCompanyMatchName(targetName);
+  const candidates: Array<{ url: string; name: string; score: number }> = [];
+  const seen = new Set<string>();
+
+  for (const a of Array.from(main.querySelectorAll('a[href*="/company/"], a[href*="/school/"]'))) {
+    const href = (a.getAttribute("href") || "").trim();
+    if (!href) continue;
+    let abs = href;
+    if (abs.startsWith("/")) abs = `https://www.linkedin.com${abs}`;
+    let kind = "";
+    let slug = "";
+    try {
+      const u = new URL(abs);
+      if (!u.hostname.toLowerCase().endsWith("linkedin.com")) continue;
+      const m = /^\/(company|school)\/([^/?#]+)/i.exec(u.pathname);
+      if (!m || !m[2]) continue;
+      kind = m[1].toLowerCase();
+      slug = m[2];
+    } catch {
+      continue;
+    }
+    const baseUrl = `https://www.linkedin.com/${kind}/${slug}/`;
+    if (seen.has(baseUrl.toLowerCase())) continue;
+    seen.add(baseUrl.toLowerCase());
+
+    const card = a.closest("li, article, [role='listitem']") || a.parentElement || a;
+    const rawText = ((a.textContent || "").trim().split("\n")[0] || "").trim() ||
+      ((card.textContent || "").trim().split("\n")[0] || "").trim();
+    const candNorm = normalizeCompanyMatchName(rawText);
+    const slugNorm = normalizeCompanyMatchName(decodeURIComponent(slug).replace(/[-_]+/g, " "));
+
+    let score = 0;
+    if (queryNorm) {
+      if (candNorm === queryNorm || slugNorm === queryNorm) score = 100;
+      else if (candNorm.startsWith(queryNorm) || queryNorm.startsWith(candNorm)) score = 70;
+      else if (candNorm.includes(queryNorm) || slugNorm.includes(queryNorm)) score = 45;
+    }
+    candidates.push({ url: baseUrl, name: rawText, score });
+  }
+
+  if (candidates.length === 0) return "";
+  candidates.sort((a, b) => b.score - a.score);
+  if (candidates[0].score >= 45) return candidates[0].url;
+  return "";
+}
+
+async function runRequestedPageSync(
+  kind: string,
+  opts?: { stepIndex?: number; stepTotal?: number; label?: string; keepToastOpen?: boolean },
+): Promise<{ ok: boolean; kind: string; resolvedCompanyUrl?: string }> {
   const labels: Record<string, string> = {
     profile: "profile",
     experience: "full experience & logos",
     post: "post & all comments",
     chat: "conversation messages",
     company: "company details & logo",
+    company_posts: "company posts",
+    company_search: "company lookup",
     connections: "connections",
     followers: "followers",
     following: "following",
+    catchup: "catch-up milestones",
     my_posts: "my posts analytics",
     notifications: "notifications",
     feed: "feed",
   };
-  const label = labels[kind] || "page";
-  showPulseSyncToast(`Pulse · Syncing ${label}…`, "syncing");
+  const baseLabel = opts?.label ? `${opts.label} · ${labels[kind] || kind}` : (labels[kind] || "page");
+  const isMulti = Boolean(opts?.stepTotal && opts.stepTotal > 1);
+  const progressPrefix = isMulti ? `${opts?.stepIndex || 1}/${opts?.stepTotal} · ` : "";
+  showPulseSyncToast(`Pulse · ${progressPrefix}Syncing ${baseLabel}…`, "syncing", { stoppable: isMulti });
   const startUrl = window.location.href;
+  let resolvedCompanyUrl = "";
 
   try {
     if (kind === "profile" || kind === "experience") {
@@ -1035,23 +1433,50 @@ async function runRequestedPageSync(kind: string): Promise<{ ok: boolean; kind: 
       await runCommentCollector(60);
     } else if (kind === "my_posts") {
       await runCommentCollector(20);
-    } else if (kind === "followers" || kind === "following") {
-      await runFollowListCollector(150);
-    } else if (kind === "connections") {
-      // Scroll connections list gently to capture recent/updated connections & avatars.
-      for (let i = 0; i < 8; i++) {
-        if (window.location.href !== startUrl) break;
-        const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-        const nextY = Math.min(maxY, window.scrollY + Math.max(700, Math.floor(window.innerHeight * 0.85)));
-        window.scrollTo({ top: nextY, behavior: "instant" as ScrollBehavior });
-        await new Promise((r) => setTimeout(r, 450));
-        if (nextY >= maxY) break;
-      }
-      await requestMainRescanAndWait(950);
-      await flushNowAndWait(10000);
+    } else if (kind === "followers" || kind === "following" || kind === "connections" || kind === "catchup") {
+      await runFollowListCollector(kind === "catchup" ? 80 : 250);
     } else if (kind === "chat") {
       // Let LinkedIn Messaging hydrate active thread + scroll slightly to trigger Voyager message fetch.
       await new Promise((r) => setTimeout(r, 900));
+      await requestMainRescanAndWait(950);
+      await flushNowAndWait(10000);
+    } else if (kind === "company_search") {
+      // Wait briefly for search cards, scroll once, capture results, and locate the matching company URL.
+      await new Promise((r) => setTimeout(r, 700));
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      if (maxY > 0) {
+        window.scrollTo({ top: Math.min(600, maxY), behavior: "instant" as ScrollBehavior });
+        await new Promise((r) => setTimeout(r, 450));
+      }
+      await requestMainRescanAndWait(950);
+      await flushNowAndWait(10000);
+      let kw = opts?.label || "";
+      try {
+        const u = new URL(window.location.href);
+        kw = u.searchParams.get("keywords") || kw;
+      } catch {
+        // ignore
+      }
+      if (kw) {
+        resolvedCompanyUrl = findMatchingCompanyUrlOnSearchPage(kw);
+      }
+    } else if (kind === "company_posts") {
+      // Scroll company posts feed to capture recent posts & inline "... more" text.
+      const clicked = new WeakSet<HTMLElement>();
+      for (let i = 0; i < 6; i++) {
+        if (window.location.href !== startUrl) break;
+        const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const nextY = Math.min(maxY, i * 850);
+        window.scrollTo({ top: nextY, behavior: "instant" as ScrollBehavior });
+        await new Promise((r) => setTimeout(r, 450));
+        const moreBtns = findVisibleInlineMoreButtons(clicked);
+        for (const b of moreBtns.slice(0, 4)) {
+          clicked.add(b);
+          b.click();
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (nextY >= maxY && i > 0) break;
+      }
       await requestMainRescanAndWait(950);
       await flushNowAndWait(10000);
     } else {
@@ -1075,10 +1500,14 @@ async function runRequestedPageSync(kind: string): Promise<{ ok: boolean; kind: 
       await requestMainRescanAndWait(950);
       await flushNowAndWait(10000);
     }
-    showPulseSyncToast(`Pulse · Synced ${label} ✓`, "done");
-    return { ok: true, kind };
+    if (!opts?.keepToastOpen && !resolvedCompanyUrl) {
+      showPulseSyncToast(`Pulse · ${progressPrefix}Synced ${baseLabel} ✓`, "done");
+    }
+    return { ok: true, kind, resolvedCompanyUrl: resolvedCompanyUrl || undefined };
   } catch {
-    showPulseSyncToast(`Pulse · Sync finished`, "done");
+    if (!opts?.keepToastOpen) {
+      showPulseSyncToast(`Pulse · Sync finished`, "done");
+    }
     return { ok: false, kind };
   }
 }
@@ -1098,6 +1527,8 @@ function scheduleAutoExpandOnProfilePage() {
 
 if (window === window.top) {
   scheduleAutoExpandOnProfilePage();
+  let watchedListPath = "";
+  const watchedListHrefs = new Set<string>();
   setInterval(() => {
     if (/\/in\/[^/?#]+/i.test(window.location.pathname)) {
       const href = window.location.href.split("?")[0].split("#")[0];
@@ -1105,7 +1536,27 @@ if (window === window.top) {
         scheduleAutoExpandOnProfilePage();
       }
     }
-  }, 2000);
+    // Live manual-scroll watcher on Connections / Followers / Following:
+    // detects ANY newly rendered /in/<slug> card (even inside virtualized or nested scrollers)
+    // and immediately triggers rescan + background sync.
+    if (document.visibilityState === "visible" && !collectRunning && isFollowListURL(window.location.href)) {
+      const p = window.location.pathname.toLowerCase();
+      if (p !== watchedListPath) {
+        watchedListPath = p;
+        watchedListHrefs.clear();
+      }
+      let newlySeen = 0;
+      for (const h of collectRenderedProfileHrefSet()) {
+        if (!watchedListHrefs.has(h)) {
+          watchedListHrefs.add(h);
+          newlySeen += 1;
+        }
+      }
+      if (newlySeen > 0) {
+        requestMainRescan();
+      }
+    }
+  }, 1500);
 }
 
 if (window === window.top) {
@@ -1167,9 +1618,21 @@ if (window === window.top) {
     }
     if (msg.type === "PULSE_SYNC_PAGE") {
       const kind = typeof msg.kind === "string" ? msg.kind : "feed";
-      void runRequestedPageSync(kind).then((res) => {
+      void runRequestedPageSync(kind, {
+        stepIndex: typeof msg.stepIndex === "number" ? msg.stepIndex : undefined,
+        stepTotal: typeof msg.stepTotal === "number" ? msg.stepTotal : undefined,
+        label: typeof msg.label === "string" ? msg.label : undefined,
+        keepToastOpen: Boolean(msg.keepToastOpen),
+      }).then((res) => {
         sendResponse(res);
       });
+      return true;
+    }
+    if (msg.type === "PULSE_SYNC_TOAST") {
+      const message = typeof msg.message === "string" ? msg.message : "Pulse · Sync complete ✓";
+      const state = msg.state === "syncing" ? "syncing" : "done";
+      showPulseSyncToast(message, state, { stoppable: Boolean(msg.stoppable) });
+      sendResponse({ ok: true });
       return true;
     }
     if (msg.type === "PULSE_COLLECT_COMMENTS_STOP") {
@@ -1205,6 +1668,10 @@ window.addEventListener("message", (event) => {
   if (event.origin !== window.location.origin) return;
   const data = event.data as {
     source?: string;
+    type?: string;
+    kind?: string;
+    added?: number;
+    total?: number;
     item?: CapturedVoyagerItem;
     diag?: PulsePageDiag;
     rateLimit?: { status: number; path: string };
@@ -1212,6 +1679,24 @@ window.addEventListener("message", (event) => {
   if (!data || data.source !== MSG_SOURCE) return;
 
   try {
+    if (data.type === "LIST_DELTA" && typeof data.added === "number" && data.added > 0) {
+      const kind = data.kind || "items";
+      const total = typeof data.total === "number" ? data.total : data.added;
+      if (!collectRunning) {
+        showPulseSyncToast(`Pulse · Syncing +${data.added} ${kind} (${total} seen)…`, "done");
+        // Immediately flush manual-scroll delta to Pulse without waiting for debounce.
+        setTimeout(() => {
+          try {
+            chrome.runtime.sendMessage({ type: "PULSE_FLUSH_NOW" }, () => {
+              void chrome.runtime.lastError;
+            });
+          } catch {
+            // ignore
+          }
+        }, 450);
+      }
+      return;
+    }
     if (data.item) {
       chrome.runtime.sendMessage({ type: "PULSE_CAPTURE", item: data.item }, () => {
         // Suppress unchecked runtime.lastError when service worker restarts.

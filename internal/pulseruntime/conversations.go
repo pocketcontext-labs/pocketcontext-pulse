@@ -145,7 +145,7 @@ func splitParticipantNameTokens(raw string) []string {
 	seen := map[string]bool{}
 	for _, p := range parts {
 		clean := CleanDisplayName(p)
-		if clean == "" {
+		if clean == "" || LooksLikeHeadlineFragment(clean) {
 			continue
 		}
 		key := strings.ToLower(clean)
@@ -378,14 +378,36 @@ func enrichConversations(app core.App, recs []*core.Record, owner ownerIdentity)
 			}
 		}
 
-		// Also resolve any names from participant_names, title, or message senders not yet represented.
+		// Also resolve any names from participant_names, title, or message senders not yet represented,
+		// skipping any token that overlaps a known participant's name or headline.
 		candidateNames := make([]string, 0, 6)
 		candidateNames = append(candidateNames, splitParticipantNameTokens(rec.GetString("participant_names"))...)
 		candidateNames = append(candidateNames, splitParticipantNameTokens(rec.GetString("title"))...)
 		candidateNames = append(candidateNames, senderNamesByConv[rec.Id]...)
+
+		overlapsExistingParticipant := func(cand string) bool {
+			cLow := strings.ToLower(strings.TrimSpace(cand))
+			if cLow == "" {
+				return true
+			}
+			for _, ex := range participants {
+				exName := strings.ToLower(strings.TrimSpace(ex.FullName))
+				if exName != "" {
+					if cLow == exName || strings.HasPrefix(cLow, exName+" ") || strings.HasPrefix(exName, cLow+" ") {
+						return true
+					}
+				}
+				exHL := strings.ToLower(strings.TrimSpace(ex.Headline))
+				if exHL != "" && len(cLow) >= 4 && strings.Contains(exHL, cLow) {
+					return true
+				}
+			}
+			return false
+		}
+
 		for _, name := range candidateNames {
 			key := strings.ToLower(name)
-			if seenPartName[key] {
+			if seenPartName[key] || overlapsExistingParticipant(name) {
 				continue
 			}
 			if p, ok := profByLowerName[key]; ok {

@@ -92,19 +92,89 @@ func CanonicalConversationKey(raw string) string {
 
 // MergeParticipantNames combines comma-separated participant names without
 // losing existing participants or creating case-insensitive duplicates.
+// LooksLikeHeadlineFragment reports whether a comma-separated token looks like
+// a leaked LinkedIn headline (e.g. "Fabio Saccon Head of AI Product | Ex Zalando")
+// rather than a clean participant name.
+func LooksLikeHeadlineFragment(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	if len(s) > 55 {
+		return true
+	}
+	if strings.ContainsAny(s, "|@→•·/") {
+		return true
+	}
+	low := strings.ToLower(s)
+	if strings.Contains(low, "http://") || strings.Contains(low, "https://") {
+		return true
+	}
+	words := strings.Fields(s)
+	if len(words) > 5 {
+		return true
+	}
+	for _, kw := range []string{
+		"head of ",
+		"founder",
+		"co-founder",
+		"ex-ceo",
+		"ex-cto",
+		"svpe",
+		"ceo ",
+		"cto ",
+		"scale without",
+		"building ",
+		"helping ",
+		"recs &",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// MergeParticipantNames deduplicates comma-separated participant names while
+// rejecting leaked LinkedIn headline fragments and "Name + Headline" concatenations.
+var credentialSuffixRe = regexp.MustCompile(`(?i)^(?:mba|phd|ph\.d\.?|md|m\.d\.?|cpa|cfa|pmp|msc|m\.sc\.?|bsc|b\.sc\.?|ll\.?m\.?|jd|j\.d\.?|cissp|cism|aws|gcp|jr\.?|sr\.?|ii|iii|iv|esq\.?|dr\.?|ing\.?|eng\.?|pe|p\.e\.?|rn|dds|dvm|acca|aca|fca)$`)
+
 func MergeParticipantNames(existing, incoming string) string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(raw string) {
 		for _, part := range strings.Split(raw, ",") {
-			name := strings.TrimSpace(part)
-			if name == "" {
+			name := CleanDisplayName(part)
+			if name == "" || LooksLikeHeadlineFragment(name) || credentialSuffixRe.MatchString(name) {
 				continue
 			}
 			low := strings.ToLower(name)
 			if seen[low] {
 				continue
 			}
+			// Skip if this token is just an already-seen name plus extra trailing words.
+			isDuplicatePrefix := false
+			for _, ex := range out {
+				exLow := strings.ToLower(ex)
+				if strings.HasPrefix(low, exLow+" ") {
+					isDuplicatePrefix = true
+					break
+				}
+			}
+			if isDuplicatePrefix {
+				continue
+			}
+			// If a cleaner shorter name arrives later, replace any previously stored longer prefix version.
+			filtered := out[:0]
+			for _, ex := range out {
+				exLow := strings.ToLower(ex)
+				if strings.HasPrefix(exLow, low+" ") {
+					delete(seen, exLow)
+					continue
+				}
+				filtered = append(filtered, ex)
+			}
+			out = filtered
 			seen[low] = true
 			out = append(out, name)
 		}

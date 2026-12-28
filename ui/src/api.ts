@@ -450,7 +450,95 @@ export interface NotificationRecord {
   target_tracked_id?: string;
   occurred_at: string;
   last_seen_at?: string;
-  is_read: boolean;
+}
+
+export interface CatchupEventRow {
+  id: string;
+  profile_id?: string;
+  person_name: string;
+  person_public_id?: string;
+  person_profile_url?: string;
+  person_headline?: string;
+  person_current_company?: string;
+  person_location?: string;
+  person_avatar_data?: string;
+  person_avatar_url?: string;
+  person_detail_level?: string;
+  messages_count?: number;
+  last_engagement_at?: string;
+  category: "job_change" | "birthday" | "work_anniversary" | "education" | "other";
+  headline: string;
+  company_name?: string;
+  organization_id?: string;
+  org_logo_data?: string;
+  suggested_message?: string;
+  event_date?: string;
+  reactions_count?: number;
+  comments_count?: number;
+  target_url?: string;
+  latest_conversation_id?: string;
+  last_message_at?: string;
+  last_message_preview?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
+}
+
+export interface CatchupSummary {
+  total: number;
+  job_change: number;
+  birthday: number;
+  work_anniversary: number;
+  education: number;
+  never_messaged: number;
+}
+
+export interface GlobalSearchHit {
+  id: string;
+  type: "profile" | "company" | "message" | "post" | "comment" | "notification" | "catchup" | string;
+  title: string;
+  subtitle?: string;
+  snippet?: string;
+  matched_fields?: string[];
+  score: number;
+  timestamp?: string;
+  popularity?: number;
+  avatar_data?: string;
+  avatar_url?: string;
+  logo_data?: string;
+  company?: string;
+  location?: string;
+  profile_id?: string;
+  org_id?: string;
+  conversation_id?: string;
+  post_id?: string;
+  tracked_id?: string;
+  linkedin_url?: string;
+  pulse_href: string;
+  badges?: string[];
+}
+
+export interface SearchFacetBucket {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  highlight_terms: string[];
+  items: GlobalSearchHit[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  took_ms: number;
+  facets: {
+    types: SearchFacetBucket[];
+    companies: SearchFacetBucket[];
+    locations: SearchFacetBucket[];
+    attributes: Record<string, number>;
+    dates: Record<string, number>;
+  };
 }
 
 export interface IngestRunRecord {

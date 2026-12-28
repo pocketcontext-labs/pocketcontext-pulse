@@ -610,6 +610,23 @@ function probeCreatorDomStructure(pageUrl: string) {
   });
 }
 
+let emittedListPath = "";
+const emittedConnSigs = new Map<string, string>();
+const emittedFollowSigs = new Map<string, string>();
+const knownServerConnSlugs = new Set<string>();
+const knownServerFollowSlugs = new Set<string>();
+
+function resetListDeltaCachesIfPathChanged(pathname: string) {
+  const low = pathname.toLowerCase();
+  if (low !== emittedListPath) {
+    emittedListPath = low;
+    emittedConnSigs.clear();
+    emittedFollowSigs.clear();
+    knownServerConnSlugs.clear();
+    knownServerFollowSlugs.clear();
+  }
+}
+
 function scanPassiveDOM(force = false): number {
   try {
     const isTop = window === window.top;
@@ -618,6 +635,7 @@ function scanPassiveDOM(force = false): number {
       return 0;
     }
     const pageUrl = window.location.href;
+    resetListDeltaCachesIfPathChanged(window.location.pathname);
     const structured = extractStructuredBatchFromDOM(document, pageUrl);
     const commentsCount = structured.comments?.length || 0;
     const count = countStructuredEntities(structured);
@@ -628,31 +646,175 @@ function scanPassiveDOM(force = false): number {
       return 0;
     }
 
-    const serialized = JSON.stringify(structured);
-    const fp = fingerprintPayload(`dom://${window.location.pathname}`, serialized);
-    if (!force && seenDomHashes.has(fp)) return commentsCount;
-    seenDomHashes.add(fp);
+    // On Connections / Followers / Following pages, emit crisp incremental deltas
+    // whenever new cards appear (works for both infinite-append AND virtualized lists,
+    // and prevents multi-MB re-uploads after scrolling through hundreds/thousands of rows).
+    let listDeltaInfo: { kind: "connections" | "followers" | "following"; added: number; total: number } | null = null;
+    const lowPath = window.location.pathname.toLowerCase();
+    if (lowPath.includes("/mynetwork/invite-connect/connections") && structured.connections.length > 0) {
+      const freshConns = [];
+      const freshSlugs = new Set<string>();
+      for (const c of structured.connections) {
+        const key = (c.profile_public_id || c.profile_url || c.profile_name || "").toLowerCase();
+        if (!key) continue;
+        const pubSlug = (c.profile_public_id || "").toLowerCase();
+        if (pubSlug && knownServerConnSlugs.has(pubSlug)) {
+          emittedConnSigs.set(key, `${c.connected_at || ""}|${c.headline || ""}|${c.profile_name || ""}`);
+          continue;
+        }
+        const sig = `${c.connected_at || ""}|${c.headline || ""}|${c.profile_name || ""}`;
+        if (emittedConnSigs.get(key) !== sig) {
+          emittedConnSigs.set(key, sig);
+          freshConns.push(c);
+          freshSlugs.add(key);
+        }
+      }
+      if (freshConns.length === 0) {
+        return commentsCount;
+      }
+      structured.connections = freshConns;
+      structured.profiles = structured.profiles.filter((p) => {
+        const key = (p.public_id || p.profile_url || p.full_name || "").toLowerCase();
+        return freshSlugs.has(key);
+      });
+      listDeltaInfo = { kind: "connections", added: freshConns.length, total: emittedConnSigs.size };
+    } else if (
+      (lowPath.includes("/mynetwork/network-manager/people-follow/followers") ||
+        lowPath.includes("/mynetwork/network-manager/people-follow/following")) &&
+      (structured.follows?.length || 0) > 0
+    ) {
+      const freshFollows = [];
+      const freshSlugs = new Set<string>();
+      for (const f of structured.follows || []) {
+        const key = (f.profile_public_id || f.profile_url || f.profile_name || "").toLowerCase();
+        if (!key) continue;
+        const pubSlug = (f.profile_public_id || "").toLowerCase();
+        if (pubSlug && knownServerFollowSlugs.has(pubSlug)) {
+          emittedFollowSigs.set(key, `${f.direction}|${f.is_mutual ? 1 : 0}|${f.headline || ""}|${f.profile_name || ""}`);
+          continue;
+        }
+        const sig = `${f.direction}|${f.is_mutual ? 1 : 0}|${f.headline || ""}|${f.profile_name || ""}`;
+        if (emittedFollowSigs.get(key) !== sig) {
+          emittedFollowSigs.set(key, sig);
+          freshFollows.push(f);
+          freshSlugs.add(key);
+        }
+      }
+      if (freshFollows.length === 0) {
+        return commentsCount;
+      }
+      structured.follows = freshFollows;
+      structured.profiles = structured.profiles.filter((p) => {
+        const key = (p.public_id || p.profile_url || p.full_name || "").toLowerCase();
+        return freshSlugs.has(key);
+      });
+      listDeltaInfo = {
+        kind: lowPath.includes("/followers") ? "followers" : "following",
+        added: freshFollows.length,
+        total: emittedFollowSigs.size,
+      };
+    }
 
-    const item: CapturedVoyagerItem = {
-      kind: "structured",
-      url: `dom://linkedin${window.location.pathname}`,
-      page_url: pageUrl,
-      captured_at: new Date().toISOString(),
-      surface: classifySurface(pageUrl, pageUrl),
-      fingerprint: force ? `${fp}:${Date.now()}` : fp,
-      body_text: "",
-      structured,
+    const emitStructuredChunk = (chunk: typeof structured, chunkIdx: number) => {
+      const serialized = JSON.stringify(chunk);
+      const fp = fingerprintPayload(`dom://${window.location.pathname}#${chunkIdx}`, serialized);
+      if (!force && !listDeltaInfo && seenDomHashes.has(fp)) return;
+      seenDomHashes.add(fp);
+
+      const item: CapturedVoyagerItem = {
+        kind: "structured",
+        url: `dom://linkedin${window.location.pathname}`,
+        page_url: pageUrl,
+        captured_at: new Date().toISOString(),
+        surface: classifySurface(pageUrl, pageUrl),
+        fingerprint: force || listDeltaInfo ? `${fp}:${Date.now()}:${chunkIdx}` : fp,
+        body_text: "",
+        structured: chunk,
+      };
+      diag.emitted += 1;
+      recordEvent({
+        kind: "bpr",
+        path: sanitizeUrlForDiagnostics(`dom://linkedin${window.location.pathname}`),
+        status: 200,
+        contentType: "dom/passive",
+        bytes: serialized.length,
+        decision: `dom-emitted:p=${chunk.profiles.length},c=${chunk.connections.length},f=${chunk.follows?.length || 0},post=${chunk.posts.length},cm=${chunk.comments?.length || 0},o=${chunk.organizations.length},n=${chunk.notifications.length},m=${chunk.messages?.length || 0}`,
+      });
+      window.postMessage({ source: MSG_SOURCE, item }, window.location.origin);
     };
-    diag.emitted += 1;
-    recordEvent({
-      kind: "bpr",
-      path: sanitizeUrlForDiagnostics(`dom://linkedin${window.location.pathname}`),
-      status: 200,
-      contentType: "dom/passive",
-      bytes: serialized.length,
-      decision: `dom-emitted:p=${structured.profiles.length},c=${structured.connections.length},post=${structured.posts.length},cm=${commentsCount},o=${structured.organizations.length},n=${structured.notifications.length},m=${structured.messages?.length || 0}`,
-    });
-    window.postMessage({ source: MSG_SOURCE, item }, window.location.origin);
+
+    // Chunk large Connection / Follow deltas into small 25-row slices so every POST /api/ingest/batch
+    // stays tiny, fast, and memory-safe on compact Drop instances.
+    const LIST_CHUNK_SIZE = 25;
+    if (listDeltaInfo?.kind === "connections" && structured.connections.length > LIST_CHUNK_SIZE) {
+      const profByKey = new Map<string, (typeof structured.profiles)[number]>();
+      for (const p of structured.profiles) {
+        const key = (p.public_id || p.profile_url || p.full_name || "").toLowerCase();
+        if (key) profByKey.set(key, p);
+      }
+      for (let i = 0; i < structured.connections.length; i += LIST_CHUNK_SIZE) {
+        const connSlice = structured.connections.slice(i, i + LIST_CHUNK_SIZE);
+        const profSlice = [];
+        for (const c of connSlice) {
+          const key = (c.profile_public_id || c.profile_url || c.profile_name || "").toLowerCase();
+          const p = key ? profByKey.get(key) : undefined;
+          if (p) profSlice.push(p);
+        }
+        emitStructuredChunk(
+          {
+            organizations: i === 0 ? structured.organizations : [],
+            profiles: profSlice,
+            connections: connSlice,
+            follows: [],
+            posts: [],
+            comments: [],
+            notifications: [],
+            conversations: [],
+            messages: [],
+          },
+          i / LIST_CHUNK_SIZE,
+        );
+      }
+    } else if (
+      (listDeltaInfo?.kind === "followers" || listDeltaInfo?.kind === "following") &&
+      (structured.follows?.length || 0) > LIST_CHUNK_SIZE
+    ) {
+      const allFollows = structured.follows || [];
+      const profByKey = new Map<string, (typeof structured.profiles)[number]>();
+      for (const p of structured.profiles) {
+        const key = (p.public_id || p.profile_url || p.full_name || "").toLowerCase();
+        if (key) profByKey.set(key, p);
+      }
+      for (let i = 0; i < allFollows.length; i += LIST_CHUNK_SIZE) {
+        const fSlice = allFollows.slice(i, i + LIST_CHUNK_SIZE);
+        const profSlice = [];
+        for (const f of fSlice) {
+          const key = (f.profile_public_id || f.profile_url || f.profile_name || "").toLowerCase();
+          const p = key ? profByKey.get(key) : undefined;
+          if (p) profSlice.push(p);
+        }
+        emitStructuredChunk(
+          {
+            organizations: i === 0 ? structured.organizations : [],
+            profiles: profSlice,
+            connections: [],
+            follows: fSlice,
+            posts: [],
+            comments: [],
+            notifications: [],
+            conversations: [],
+            messages: [],
+          },
+          i / LIST_CHUNK_SIZE,
+        );
+      }
+    } else {
+      emitStructuredChunk(structured, 0);
+    }
+
+    if (listDeltaInfo) {
+      window.postMessage({ source: MSG_SOURCE, type: "LIST_DELTA", ...listDeltaInfo }, window.location.origin);
+    }
     return commentsCount;
   } catch {
     // Never disturb LinkedIn rendering on DOM read errors.
@@ -660,12 +822,22 @@ function scanPassiveDOM(force = false): number {
   }
 }
 
-// Allow content.ts to trigger an explicit read-only DOM rescan after the user
-// clicks "Collect comments" to expand paginated comments on a post page.
+// Allow content.ts to trigger an explicit read-only DOM rescan or seed already-synced
+// slugs so Connections / Followers / Following collectors skip known rows cleanly.
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
-  const data = event.data as { source?: string; type?: string } | null;
-  if (data?.source === "pocketcontext-pulse-iso" && data.type === "RESCAN_DOM") {
+  const data = event.data as { source?: string; type?: string; kind?: string; slugs?: string[] } | null;
+  if (data?.source !== "pocketcontext-pulse-iso") return;
+  if (data.type === "SEED_KNOWN_LIST_SLUGS" && Array.isArray(data.slugs)) {
+    const targetSet = data.kind === "connections" ? knownServerConnSlugs : knownServerFollowSlugs;
+    for (const s of data.slugs) {
+      if (typeof s === "string" && s.trim()) {
+        targetSet.add(s.trim().toLowerCase());
+      }
+    }
+    return;
+  }
+  if (data.type === "RESCAN_DOM") {
     const commentsCount = scanPassiveDOM(true);
     window.postMessage({ source: MSG_SOURCE, type: "RESCAN_RESULT", commentsCount }, window.location.origin);
   }
@@ -696,20 +868,73 @@ if (document.readyState === "loading") {
   setTimeout(scanPassiveDOM, 3200);
 }
 
-// Re-scan gently on passive user scroll (debounced, strictly read-only) so
-// lazily rendered connections/people cards get enriched as the user scrolls.
+// Re-scan gently on passive user scroll (capturing both window and nested scroll containers,
+// strictly read-only) so lazily rendered connections/people/experience cards get synced as the user scrolls.
 let scrollScanTimer: ReturnType<typeof setTimeout> | null = null;
-window.addEventListener(
+function scheduleScrollOrDomScan(delayMs: number) {
+  if (scrollScanTimer !== null) clearTimeout(scrollScanTimer);
+  scrollScanTimer = setTimeout(() => {
+    scrollScanTimer = null;
+    scanPassiveDOM();
+  }, delayMs);
+}
+
+document.addEventListener(
   "scroll",
   () => {
-    if (scrollScanTimer !== null) clearTimeout(scrollScanTimer);
-    scrollScanTimer = setTimeout(() => {
-      scrollScanTimer = null;
-      scanPassiveDOM();
-    }, 1200);
+    scheduleScrollOrDomScan(650);
   },
-  { passive: true },
+  { capture: true, passive: true },
 );
+
+// Observe dynamic list appends (e.g. infinite scroll or clicking "Show more results" on
+// Connections, Followers/Following, Experience, Company, or Post pages) and passively re-scan.
+let mutationScanTimer: ReturnType<typeof setTimeout> | null = null;
+function isDynamicListPage(pathname: string): boolean {
+  const low = pathname.toLowerCase();
+  return (
+    low.includes("/mynetwork/invite-connect/connections") ||
+    low.includes("/mynetwork/network-manager/people-follow/") ||
+    low.includes("/mynetwork/catch-up") ||
+    low.includes("/details/experience") ||
+    low.includes("/company/") ||
+    low.includes("/school/") ||
+    low.includes("/posts/") ||
+    low.includes("/feed/update/")
+  );
+}
+
+function installDynamicListObserver() {
+  if (window !== window.top || typeof MutationObserver === "undefined" || !document.body) return;
+  const obs = new MutationObserver((mutations) => {
+    if (!isDynamicListPage(window.location.pathname)) return;
+    let addedElements = false;
+    for (const m of mutations) {
+      if (m.addedNodes.length > 0) {
+        for (const n of Array.from(m.addedNodes)) {
+          if (n.nodeType === 1) {
+            addedElements = true;
+            break;
+          }
+        }
+      }
+      if (addedElements) break;
+    }
+    if (!addedElements) return;
+    if (mutationScanTimer !== null) clearTimeout(mutationScanTimer);
+    mutationScanTimer = setTimeout(() => {
+      mutationScanTimer = null;
+      scanPassiveDOM();
+    }, 850);
+  });
+  obs.observe(document.body, { childList: true, subtree: true });
+}
+
+if (document.body) {
+  installDynamicListObserver();
+} else {
+  document.addEventListener("DOMContentLoaded", installDynamicListObserver, { once: true });
+}
 
 // Re-scan gently on SPA route transitions and refresh perf diagnostics periodically.
 let lastHref = window.location.href;

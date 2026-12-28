@@ -5,6 +5,7 @@ export type HelpTopic =
   | "profiles"
   | "profile_detail_levels"
   | "connections"
+  | "catch_up"
   | "followers"
   | "following"
   | "companies"
@@ -36,10 +37,10 @@ export const helpContent: Record<HelpTopic, HelpEntry> = {
     section: "workspace",
   },
   search: {
-    name: "Full-Text Search (FTS5)",
-    question: "How does Full-Text Search work?",
-    what: "Runs instant SQLite FTS5 search over your locally stored profiles, posts, comments, messages, notifications, and organizations.",
-    action: "Pick an index, type any keyword, company, or phrase, and click Inspect to open the matching record.",
+    name: "Global Search",
+    question: "How does Global Search work?",
+    what: "Unified ranked search engine across Profiles, Companies, Messages, Posts, Comments, Notifications, and Catch Up with live facets, timeframe & attribute filters, and highlighted snippets.",
+    action: "Press ⌘K (or Ctrl+K) anywhere in Pulse to search. Use quotes for exact phrases, -word to exclude, and operators like company:talon, location:berlin, type:message, or is:connected.",
     section: "workspace",
   },
   ingest_runs: {
@@ -130,7 +131,14 @@ export const helpContent: Record<HelpTopic, HelpEntry> = {
     name: "Notifications",
     question: "What is stored in Notifications?",
     what: "Captures LinkedIn notification cards (comments, mentions, reactions, profile views, and post analytics) with quoted previews and direct links.",
-    action: "Filter by Unread, Comments & Mentions, Reactions, or My Posts & Analytics to triage engagement without leaving Pulse.",
+    action: "Filter by Jobs, My posts, or Mentions to triage engagement without leaving Pulse.",
+    section: "workspace",
+  },
+  catch_up: {
+    name: "Catch Up",
+    question: "How does Catch Up help with outreach?",
+    what: "Mirrors LinkedIn's Catch Up milestones (Job changes, Birthdays, Work anniversaries, and Education) together with LinkedIn's stock opener, each person's headline/company, and your past chat history in Pulse.",
+    action: "Click Update Catch Up ↗ to sync milestones from LinkedIn, save your commercial hook once, and blend the stock milestone greeting with your outreach message in one click—or query catchup_events via MCP.",
     section: "workspace",
   },
   import: {

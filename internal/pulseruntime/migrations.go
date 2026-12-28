@@ -71,6 +71,26 @@ func init() {
 		return nil
 	}, "1810901500_drop_audience_tags.js")
 
+	core.AppMigrations.Register(migrate1810901600CleanFooterAbout, func(app core.App) error {
+		return nil
+	}, "1810901600_clean_footer_about.js")
+
+	core.AppMigrations.Register(migrate1810901700CleanConversationTitles, func(app core.App) error {
+		return nil
+	}, "1810901700_clean_conversation_titles.js")
+
+	core.AppMigrations.Register(migrate1810901800DropNotificationIsRead, func(app core.App) error {
+		return nil
+	}, "1810901800_drop_notification_is_read.js")
+
+	core.AppMigrations.Register(migrate1810901900CleanMutualHighlightExperiences, func(app core.App) error {
+		return nil
+	}, "1810901900_clean_mutual_highlight_experiences.js")
+
+	core.AppMigrations.Register(migrate1810902000CatchupEvents, func(app core.App) error {
+		return nil
+	}, "1810902000_catchup_events.js")
+
 	core.AppMigrations.Register(migrate1810901200HealCommentThreads, func(app core.App) error {
 		return nil
 	}, "1810901200_heal_comment_threads.js")
@@ -317,7 +337,6 @@ func migrate1810900000PulseSchema(app core.App) error {
 			&core.TextField{Name: "target_url"},
 			&core.TextField{Name: "occurred_at"},
 			&core.TextField{Name: "occurred_precision"},
-			&core.BoolField{Name: "is_read"},
 			&core.TextField{Name: "first_seen_at"},
 			&core.TextField{Name: "last_seen_at"},
 		)
@@ -1683,4 +1702,153 @@ func migrate1810901500DropAudienceTags(app core.App) error {
 	}
 	_, _ = app.DB().NewQuery(`DROP TABLE IF EXISTS audience_tags`).Execute()
 	return nil
+}
+
+// IsLinkedInFooterBoilerplate reports whether a scraped text block is actually
+// LinkedIn's global page footer ("Accessibility / Talent Solutions / Ad Choices...").
+func IsLinkedInFooterBoilerplate(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	markers := []string{
+		"accessibility",
+		"talent solutions",
+		"community guidelines",
+		"marketing solutions",
+		"privacy & terms",
+		"ad choices",
+		"sales solutions",
+		"safety center",
+		"linkedin corporation",
+		"small business",
+	}
+	hits := 0
+	for _, m := range markers {
+		if strings.Contains(low, m) {
+			hits++
+			if hits >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func migrate1810901600CleanFooterAbout(app core.App) error {
+	profiles, err := app.FindRecordsByFilter("profiles", "about != ''", "", 5000, 0)
+	if err != nil {
+		return nil
+	}
+	for _, p := range profiles {
+		if IsLinkedInFooterBoilerplate(p.GetString("about")) {
+			p.Set("about", "")
+			_ = app.Save(p)
+		}
+	}
+	return nil
+}
+
+func migrate1810901700CleanConversationTitles(app core.App) error {
+	convs, err := app.FindRecordsByFilter("conversations", "", "", 5000, 0)
+	if err != nil {
+		return nil
+	}
+	for _, cv := range convs {
+		changed := false
+		rawNames := cv.GetString("participant_names")
+		cleanNames := MergeParticipantNames("", rawNames)
+		if cleanNames != "" && cleanNames != rawNames {
+			cv.Set("participant_names", cleanNames)
+			changed = true
+		}
+		rawTitle := cv.GetString("title")
+		if rawTitle != "" {
+			cleanTitle := MergeParticipantNames("", rawTitle)
+			if cleanTitle != rawTitle {
+				if cleanTitle != "" {
+					cv.Set("title", cleanTitle)
+				} else if cleanNames != "" {
+					cv.Set("title", cleanNames)
+				}
+				changed = true
+			}
+		}
+		if changed {
+			_ = app.Save(cv)
+		}
+	}
+	return nil
+}
+
+func migrate1810901800DropNotificationIsRead(app core.App) error {
+	col, err := app.FindCollectionByNameOrId("notifications")
+	if err != nil || col == nil {
+		return nil
+	}
+	if col.Fields.GetByName("is_read") != nil {
+		col.Fields.RemoveByName("is_read")
+		return app.Save(col)
+	}
+	return nil
+}
+
+func migrate1810901900CleanMutualHighlightExperiences(app core.App) error {
+	// Purge fake experience rows created from LinkedIn top-card mutual highlight banners
+	// (e.g., "You both worked at PocketContext").
+	if exps, err := app.FindRecordsByFilter("profile_experiences", "", "", 5000, 0); err == nil {
+		for _, exp := range exps {
+			if isMutualHighlightNoise(exp.GetString("title")) || isMutualHighlightNoise(exp.GetString("company_name")) {
+				_ = app.Delete(exp)
+			}
+		}
+	}
+	if orgs, err := app.FindRecordsByFilter("organizations", "", "", 5000, 0); err == nil {
+		for _, org := range orgs {
+			if isMutualHighlightNoise(org.GetString("name")) {
+				_ = app.Delete(org)
+			}
+		}
+	}
+	if profiles, err := app.FindRecordsByFilter("profiles", "current_company != ''", "", 5000, 0); err == nil {
+		for _, p := range profiles {
+			if isMutualHighlightNoise(p.GetString("current_company")) {
+				p.Set("current_company", "")
+				_ = app.Save(p)
+			}
+		}
+	}
+	return nil
+}
+
+func migrate1810902000CatchupEvents(app core.App) error {
+	if _, err := app.FindCollectionByNameOrId("catchup_events"); err == nil {
+		return nil
+	}
+	c := core.NewBaseCollection("catchup_events")
+	ownerOnlyRules(c)
+	c.Fields.Add(
+		&core.TextField{Name: "natural_key", Required: true},
+		&core.TextField{Name: "profile_id"},
+		&core.TextField{Name: "person_name"},
+		&core.TextField{Name: "person_public_id"},
+		&core.TextField{Name: "person_profile_url"},
+		&core.TextField{Name: "category"},
+		&core.TextField{Name: "headline"},
+		&core.TextField{Name: "company_name"},
+		&core.TextField{Name: "organization_id"},
+		&core.TextField{Name: "suggested_message"},
+		&core.TextField{Name: "event_date"},
+		&core.NumberField{Name: "reactions_count"},
+		&core.NumberField{Name: "comments_count"},
+		&core.TextField{Name: "target_url"},
+		&core.TextField{Name: "first_seen_at"},
+		&core.TextField{Name: "last_seen_at"},
+	)
+	addAutodates(c)
+	c.AddIndex("idx_catchup_events_natural_key", true, "natural_key", "")
+	c.AddIndex("idx_catchup_events_category", false, "category", "")
+	c.AddIndex("idx_catchup_events_profile", false, "profile_id", "")
+	c.AddIndex("idx_catchup_events_last_seen", false, "last_seen_at", "")
+	return app.Save(c)
 }

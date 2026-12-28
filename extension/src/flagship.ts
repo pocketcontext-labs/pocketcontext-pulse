@@ -189,7 +189,6 @@ export interface StructuredNotification {
   target_url?: string;
   occurred_at?: string;
   occurred_precision?: string;
-  is_read?: boolean;
 }
 
 export interface StructuredConversation {
@@ -215,6 +214,22 @@ export interface StructuredMessage {
   source?: string;
 }
 
+export interface StructuredCatchupEvent {
+  person_profile_urn?: string;
+  person_public_id?: string;
+  person_profile_url?: string;
+  person_name: string;
+  person_avatar_url?: string;
+  category: "job_change" | "birthday" | "work_anniversary" | "education" | "other";
+  headline: string;
+  company_name?: string;
+  suggested_message?: string;
+  event_date?: string;
+  reactions_count?: number;
+  comments_count?: number;
+  target_url?: string;
+}
+
 export interface StructuredBatch {
   organizations: StructuredOrganization[];
   profiles: StructuredProfile[];
@@ -223,6 +238,7 @@ export interface StructuredBatch {
   posts: StructuredPost[];
   comments?: StructuredComment[];
   notifications: StructuredNotification[];
+  catchup_events?: StructuredCatchupEvent[];
   conversations?: StructuredConversation[];
   messages?: StructuredMessage[];
 }
@@ -236,6 +252,7 @@ export function countStructuredEntities(b: StructuredBatch): number {
     b.posts.length +
     (b.comments?.length || 0) +
     b.notifications.length +
+    (b.catchup_events?.length || 0) +
     (b.conversations?.length || 0) +
     (b.messages?.length || 0)
   );
@@ -1295,7 +1312,7 @@ export function extractFlagshipBatch(
 
     // 7. Notifications: let the passive DOM extractor on /notifications/ capture
     //    complete cards (headline + quoted comment/post previews + target URL +
-    //    unread state + relative timestamp) instead of noisy synthetic URN rows.
+    //    relative timestamp) instead of noisy synthetic URN rows.
     //    Keep only rich TextModel lines when running in non-DOM test/offline mode
     //    where no synthetic URN noise is produced.
     if (isNotificationsSurface && typ === "proto.sdui.components.core.text.TextModel" && typeof rec["text"] === "string") {

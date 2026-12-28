@@ -164,3 +164,71 @@ func TestEnrichedConversationsOwnerDetectionAndNotes(t *testing.T) {
 		t.Fatalf("expected saved note, got %#v", convAfter["notes"])
 	}
 }
+
+func TestHeadlinePollutedDMNotMarkedAsGroup(t *testing.T) {
+	app, _ := newTestApp(t)
+
+	_, err := IngestBatch(app, IngestBatchRequest{
+		Source: "extension",
+		Profiles: []ProfileInput{
+			{PublicID: "alberto-miorin", FullName: "Alberto Miorin", DetailLevel: "full"},
+			{
+				PublicID:    "fabio-saccon",
+				FullName:    "Fabio Saccon",
+				Headline:    "Head of AI Product | Ex Zalando | Search, Recs & Agents | 0→1→Global Scale",
+				DetailLevel: "full",
+			},
+		},
+		Posts: []PostInput{
+			{
+				PostURN:        "urn:li:activity:7999000000000000009",
+				AuthorPublicID: "alberto-miorin",
+				AuthorName:     "Alberto Miorin",
+				Text:           "Owner detection seed post for headline pollution test.",
+				IsMine:         true,
+				PublishedAt:    "2026-12-26T10:00:00Z",
+			},
+		},
+		Conversations: []ConversationInput{
+			{
+				ConversationURN:  "urn:li:messagingThread:2-fabio01",
+				Title:            "Fabio Saccon Head of AI Product | Ex Zalando | Search, Recs & Agents | 0→1→Global Scale",
+				ParticipantNames: "Alberto Miorin, Fabio Saccon, Fabio Saccon Head of AI Product | Ex Zalando | Search, Recs & Agents | 0→1→Global Scale",
+				LastMessageAt:    "2026-12-27T10:29:00Z",
+				LastMessageText:  "Ciao Fabio",
+			},
+		},
+		Messages: []MessageInput{
+			{
+				EventURN:        "urn:li:msg_message:2-fab1",
+				ConversationURN: "urn:li:messagingThread:2-fabio01",
+				SenderPublicID:  "fabio-saccon",
+				SenderName:      "Fabio Saccon",
+				Body:            "Ciao Campione!",
+				SentAt:          "2026-12-27T10:28:00Z",
+			},
+		},
+	}, "extension")
+	if err != nil {
+		t.Fatalf("IngestBatch failed: %v", err)
+	}
+
+	res, err := listConversationsEnriched(app, "", "", 50, 0)
+	if err != nil {
+		t.Fatalf("listConversationsEnriched failed: %v", err)
+	}
+	items, _ := res["items"].([]map[string]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 conversation, got %d", len(items))
+	}
+	c := items[0]
+	if c["chat_type"] != "dm" {
+		t.Fatalf("expected chat_type='dm', got %#v (participants=%+v)", c["chat_type"], c["participants"])
+	}
+	if c["display_title"] != "Fabio Saccon" {
+		t.Fatalf("expected clean display_title 'Fabio Saccon', got %#v", c["display_title"])
+	}
+	if c["counterparty_profile_id"] == "" || c["counterparty_profile_id"] == nil {
+		t.Fatalf("expected counterparty_profile_id set on DM, got %+v", c)
+	}
+}
