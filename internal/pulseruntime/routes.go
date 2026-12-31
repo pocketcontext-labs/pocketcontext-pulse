@@ -132,9 +132,14 @@ func registerAuthenticatedRoutes(e *core.ServeEvent) {
 // X-Pulse-Ingest-Token (pulse_ing_...) header.
 func registerIngestRoutes(e *core.ServeEvent) {
 	authorizeIngest := func(re *core.RequestEvent) (source string, tokenLabel string, ok bool) {
+		isReadOnly := re.Request != nil && (re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead)
 		recordVersion := func(label string) {
 			if extVer := strings.TrimSpace(re.Request.Header.Get(ExtensionVersionHeader)); extVer != "" {
-				RecordExtensionVersion(re.App, extVer, label)
+				if isReadOnly {
+					RecordExtensionVersionOnRead(re.App, extVer, label)
+				} else {
+					RecordExtensionVersion(re.App, extVer, label)
+				}
 			}
 		}
 		if re.Auth != nil && re.Auth.Collection().Name == "users" {
@@ -149,7 +154,16 @@ func registerIngestRoutes(e *core.ServeEvent) {
 				token = strings.TrimSpace(authHeader[7:])
 			}
 		}
-		if meta, valid := ValidateIngestToken(re.App, token); valid && meta != nil {
+		var (
+			meta  *IngestTokenMeta
+			valid bool
+		)
+		if isReadOnly {
+			meta, valid = ValidateIngestTokenReadOnly(re.App, token)
+		} else {
+			meta, valid = ValidateIngestToken(re.App, token)
+		}
+		if valid && meta != nil {
 			recordVersion(meta.Label)
 			return "extension", meta.Label, true
 		}

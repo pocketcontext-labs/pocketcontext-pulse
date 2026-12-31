@@ -726,8 +726,11 @@ async function flushAllQueued(
           break;
         }
       }
-      // Opportunistically hydrate any pending media.licdn.com avatar/logo URLs stored in SQLite.
-      void backfillAvatarsFromServer(manual ? 4 : 2).catch(() => {});
+      // Opportunistically hydrate any pending media.licdn.com avatar/logo URLs stored in SQLite,
+      // but never wake an idle Drop microVM on an automatic empty-queue alarm tick.
+      if (manual || totalUpserted > 0) {
+        void backfillAvatarsFromServer(manual ? 4 : 2).catch(() => {});
+      }
       return { ok: true, upserted: totalUpserted, remaining, batches };
     } finally {
       if (manual) {

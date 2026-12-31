@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	_ "github.com/mattn/go-sqlite3"
 	"github.com/pocketcontext-labs/pocketcontext-pulse/internal/buildinfo"
 )
 
@@ -96,8 +99,8 @@ func TestRecordExtensionVersionThrottlingAndUpdateDetection(t *testing.T) {
 		t.Fatalf("unexpected initial status: %+v", st1)
 	}
 
-	// Backdate seen_at to 1 minute ago (within 5-minute throttle window) and confirm same version does not overwrite.
-	recent := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+	// Backdate seen_at to 30 minutes ago (within 1-hour throttle window) and confirm same version does not overwrite.
+	recent := time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339)
 	rec, err := app.FindFirstRecordByFilter("pulse_settings", "key = {:k}", dbx.Params{"k": extensionStatusSettingKey})
 	if err != nil || rec == nil {
 		t.Fatalf("find extension_client_status: %v", err)
@@ -121,12 +124,18 @@ func TestRecordExtensionVersionThrottlingAndUpdateDetection(t *testing.T) {
 		t.Fatalf("expected version change to write immediately, got %+v", st3)
 	}
 
-	// Stale seen_at (> 5 minutes) refreshes even when version is unchanged.
-	stale := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	// Stale seen_at (> 1 hour): RecordExtensionVersionOnRead must NOT write when version is unchanged,
+	// whereas RecordExtensionVersion (POST path) refreshes seen_at.
+	stale := time.Now().UTC().Add(-65 * time.Minute).Format(time.RFC3339)
 	encodedStale, _ := json.Marshal(extensionClientStatus{Version: "0.7.5", SeenAt: stale, TokenLabel: "Home Chrome"})
 	rec.Set("value_json", string(encodedStale))
 	if err := app.Save(rec); err != nil {
 		t.Fatalf("save stale status: %v", err)
+	}
+	RecordExtensionVersionOnRead(app, "0.7.5", "Home Chrome")
+	stReadOnly := readExtensionClientStatus(app)
+	if stReadOnly.SeenAt != stale {
+		t.Fatalf("expected read-only version check to preserve stale seen_at %q, got %q", stale, stReadOnly.SeenAt)
 	}
 	RecordExtensionVersion(app, "0.7.5", "Home Chrome")
 	st4 := readExtensionClientStatus(app)
@@ -297,5 +306,140 @@ func TestExtensionBundleDownloadRouteAuthAndPayload(t *testing.T) {
 	}
 	if len(zr.File) != 1 || zr.File[0].Name != "manifest.json" {
 		t.Fatalf("unexpected zip entries: %d", len(zr.File))
+	}
+}
+
+func TestIngestReadOnlyRoutesPerformZeroSQLiteWrites(t *testing.T) {
+	app, mux, _ := newExtensionTestApp(t)
+
+	plain, tokenMeta, err := CreateIngestToken(app, "Idle Chrome")
+	if err != nil {
+		t.Fatalf("CreateIngestToken: %v", err)
+	}
+
+	// Seed stale (> 2h old) last_used_at and extension_client_status so that any
+	// throttle-based write would definitely fire if read-only routes were still writing.
+	stale := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+
+	tokRec, err := app.FindRecordById("ingest_tokens", tokenMeta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById ingest_tokens: %v", err)
+	}
+	tokRec.Set("last_used_at", stale)
+	if err := app.Save(tokRec); err != nil {
+		t.Fatalf("save stale ingest token: %v", err)
+	}
+
+	RecordExtensionVersion(app, "0.8.1", "Idle Chrome")
+	extRec, err := app.FindFirstRecordByFilter("pulse_settings", "key = {:k}", dbx.Params{"k": extensionStatusSettingKey})
+	if err != nil || extRec == nil {
+		t.Fatalf("find extension_client_status: %v", err)
+	}
+	encodedStale, _ := json.Marshal(extensionClientStatus{Version: "0.8.1", SeenAt: stale, TokenLabel: "Idle Chrome"})
+	extRec.Set("value_json", string(encodedStale))
+	if err := app.Save(extRec); err != nil {
+		t.Fatalf("save stale extension_client_status: %v", err)
+	}
+
+	tokUpdatedBefore := tokRec.GetString("updated")
+	extUpdatedBefore := extRec.GetString("updated")
+
+	// Open a separate read-only observer connection to detect any SQLite commit via PRAGMA data_version.
+	observerDB, err := sql.Open("sqlite3", filepath.Join(app.DataDir(), "data.db"))
+	if err != nil {
+		t.Fatalf("open observer sqlite db: %v", err)
+	}
+	t.Cleanup(func() { _ = observerDB.Close() })
+	observerDB.SetMaxOpenConns(1)
+
+	readDataVersion := func() int64 {
+		t.Helper()
+		var v int64
+		if err := observerDB.QueryRow("PRAGMA data_version").Scan(&v); err != nil {
+			t.Fatalf("PRAGMA data_version: %v", err)
+		}
+		return v
+	}
+	dataVersionBefore := readDataVersion()
+
+	recordWrites := 0
+	app.OnRecordCreate().BindFunc(func(e *core.RecordEvent) error {
+		recordWrites++
+		return e.Next()
+	})
+	app.OnRecordUpdate().BindFunc(func(e *core.RecordEvent) error {
+		recordWrites++
+		return e.Next()
+	})
+	app.OnRecordDelete().BindFunc(func(e *core.RecordEvent) error {
+		recordWrites++
+		return e.Next()
+	})
+
+	// Repeated GET /api/ingest/avatar-queue and GET /api/ingest/ping with unchanged X-Extension-Version
+	// must perform ZERO SQLite writes.
+	for i := 0; i < 3; i++ {
+		for _, target := range []string{"/api/ingest/avatar-queue?limit=50", "/api/ingest/ping"} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("X-Pulse-Ingest-Token", plain)
+			req.Header.Set(ExtensionVersionHeader, "0.8.1")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s (iter %d): expected 200, got %d: %s", target, i, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	if recordWrites != 0 {
+		t.Fatalf("expected 0 SQLite record writes during repeated GET /api/ingest/* requests, got %d", recordWrites)
+	}
+	if dvAfter := readDataVersion(); dvAfter != dataVersionBefore {
+		t.Fatalf("expected PRAGMA data_version to remain %d across read-only GETs, got %d", dataVersionBefore, dvAfter)
+	}
+
+	tokAfter, err := app.FindRecordById("ingest_tokens", tokenMeta.ID)
+	if err != nil {
+		t.Fatalf("reload ingest_tokens: %v", err)
+	}
+	if tokAfter.GetString("last_used_at") != stale {
+		t.Fatalf("expected last_used_at untouched (%q), got %q", stale, tokAfter.GetString("last_used_at"))
+	}
+	if tokAfter.GetString("updated") != tokUpdatedBefore {
+		t.Fatalf("expected ingest_tokens.updated untouched (%q), got %q", tokUpdatedBefore, tokAfter.GetString("updated"))
+	}
+
+	extAfter, err := app.FindFirstRecordByFilter("pulse_settings", "key = {:k}", dbx.Params{"k": extensionStatusSettingKey})
+	if err != nil || extAfter == nil {
+		t.Fatalf("reload extension_client_status: %v", err)
+	}
+	if stAfter := readExtensionClientStatus(app); stAfter.SeenAt != stale || stAfter.Version != "0.8.1" {
+		t.Fatalf("expected extension_client_status untouched (version=0.8.1, seen_at=%q), got %+v", stale, stAfter)
+	}
+	if extAfter.GetString("updated") != extUpdatedBefore {
+		t.Fatalf("expected pulse_settings.updated untouched (%q), got %q", extUpdatedBefore, extAfter.GetString("updated"))
+	}
+
+	// Verify that a version upgrade on GET still records the new version, without touching last_used_at.
+	upgradeReq := httptest.NewRequest(http.MethodGet, "/api/ingest/ping", nil)
+	upgradeReq.Header.Set("X-Pulse-Ingest-Token", plain)
+	upgradeReq.Header.Set(ExtensionVersionHeader, "0.8.2")
+	upgradeRec := httptest.NewRecorder()
+	mux.ServeHTTP(upgradeRec, upgradeReq)
+	if upgradeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on version-upgrade ping, got %d", upgradeRec.Code)
+	}
+	if stUpgraded := readExtensionClientStatus(app); stUpgraded.Version != "0.8.2" {
+		t.Fatalf("expected GET with new extension version to record 0.8.2, got %+v", stUpgraded)
+	}
+	if dvUpgraded := readDataVersion(); dvUpgraded == dataVersionBefore {
+		t.Fatalf("expected PRAGMA data_version to advance after version-upgrade write (sanity check)")
+	}
+	tokAfterUpgrade, err := app.FindRecordById("ingest_tokens", tokenMeta.ID)
+	if err != nil {
+		t.Fatalf("reload ingest_tokens after upgrade ping: %v", err)
+	}
+	if tokAfterUpgrade.GetString("last_used_at") != stale {
+		t.Fatalf("expected GET ping never to update last_used_at even on version change, got %q", tokAfterUpgrade.GetString("last_used_at"))
 	}
 }

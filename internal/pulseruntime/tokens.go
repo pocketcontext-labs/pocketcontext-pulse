@@ -13,7 +13,7 @@ import (
 
 const (
 	ingestTokenPrefix        = "pulse_ing_"
-	ingestTokenTouchInterval = 5 * time.Minute
+	ingestTokenTouchInterval = 1 * time.Hour
 )
 
 func hashIngestToken(plain string) string {
@@ -105,8 +105,20 @@ func RevokeIngestToken(app core.App, id string) (IngestTokenMeta, error) {
 	}, nil
 }
 
-// ValidateIngestToken verifies a Bearer pulse_ing_... token and updates last_used_at.
+// ValidateIngestToken verifies a Bearer pulse_ing_... token and updates last_used_at
+// (throttled to ingestTokenTouchInterval).
 func ValidateIngestToken(app core.App, rawToken string) (*IngestTokenMeta, bool) {
+	return validateIngestToken(app, rawToken, true)
+}
+
+// ValidateIngestTokenReadOnly verifies a Bearer pulse_ing_... token without writing
+// last_used_at to SQLite. Used by read-only (GET/HEAD) /api/ingest/* routes so idle
+// polling or status checks never cause SQLite writes or Litestream churn.
+func ValidateIngestTokenReadOnly(app core.App, rawToken string) (*IngestTokenMeta, bool) {
+	return validateIngestToken(app, rawToken, false)
+}
+
+func validateIngestToken(app core.App, rawToken string, touchLastUsed bool) (*IngestTokenMeta, bool) {
 	token := strings.TrimSpace(rawToken)
 	if !strings.HasPrefix(token, ingestTokenPrefix) || len(token) < len(ingestTokenPrefix)+16 {
 		return nil, false
@@ -123,21 +135,23 @@ func ValidateIngestToken(app core.App, rawToken string) (*IngestTokenMeta, bool)
 	if rec.GetString("revoked_at") != "" {
 		return nil, false
 	}
-	nowTime := time.Now().UTC()
-	now := nowTime.Format(time.RFC3339)
 	lastUsed := strings.TrimSpace(rec.GetString("last_used_at"))
-	shouldTouch := lastUsed == ""
-	if !shouldTouch {
-		if parsed, err := time.Parse(time.RFC3339, lastUsed); err != nil || nowTime.Sub(parsed) >= ingestTokenTouchInterval {
-			shouldTouch = true
+	if touchLastUsed {
+		nowTime := time.Now().UTC()
+		now := nowTime.Format(time.RFC3339)
+		shouldTouch := lastUsed == ""
+		if !shouldTouch {
+			if parsed, err := time.Parse(time.RFC3339, lastUsed); err != nil || nowTime.Sub(parsed) >= ingestTokenTouchInterval {
+				shouldTouch = true
+			}
 		}
-	}
-	if shouldTouch {
-		// Best-effort throttled last_used_at touch to avoid unnecessary SQLite writes
-		// on every authenticated /api/ingest/* request.
-		rec.Set("last_used_at", now)
-		if err := app.Save(rec); err == nil {
-			lastUsed = now
+		if shouldTouch {
+			// Best-effort throttled last_used_at touch to avoid unnecessary SQLite writes
+			// on every authenticated /api/ingest/* write request.
+			rec.Set("last_used_at", now)
+			if err := app.Save(rec); err == nil {
+				lastUsed = now
+			}
 		}
 	}
 	return &IngestTokenMeta{

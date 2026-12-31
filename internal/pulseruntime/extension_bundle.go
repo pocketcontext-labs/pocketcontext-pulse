@@ -28,7 +28,7 @@ const (
 	extensionAppID                = "pocketcontext-pulse"
 	extensionDownloadPath         = "/api/pulse/extension.zip"
 	extensionBundleAssetPath      = "extension/bundle/extension.zip"
-	extensionVersionTouchInterval = 5 * time.Minute
+	extensionVersionTouchInterval = 1 * time.Hour
 )
 
 var strictSemverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
@@ -144,9 +144,20 @@ func readExtensionClientStatus(app core.App) extensionClientStatus {
 }
 
 // RecordExtensionVersion persists the last-seen Chrome extension version in pulse_settings.
-// Writes are throttled to avoid write amplification on hot /api/ingest/* routes:
-// SQLite is updated only when the version changes OR seen_at is missing/older than 5 minutes.
+// Writes are throttled to avoid write amplification on hot /api/ingest/* write routes:
+// SQLite is updated only when the version changes OR seen_at is missing/older than 1 hour.
 func RecordExtensionVersion(app core.App, version string, tokenLabel string) {
+	recordExtensionVersion(app, version, tokenLabel, false)
+}
+
+// RecordExtensionVersionOnRead persists the Chrome extension version only when no version
+// has been recorded yet or the reported version changed. On read-only (GET/HEAD) routes,
+// steady-state requests with an unchanged version perform zero SQLite writes.
+func RecordExtensionVersionOnRead(app core.App, version string, tokenLabel string) {
+	recordExtensionVersion(app, version, tokenLabel, true)
+}
+
+func recordExtensionVersion(app core.App, version string, tokenLabel string, readOnly bool) {
 	if app == nil {
 		return
 	}
@@ -162,9 +173,14 @@ func RecordExtensionVersion(app core.App, version string, tokenLabel string) {
 		var cur extensionClientStatus
 		if raw := strings.TrimSpace(rec.GetString("value_json")); raw != "" {
 			if jsonErr := json.Unmarshal([]byte(raw), &cur); jsonErr == nil {
-				if cur.Version == cleanVersion && cur.SeenAt != "" {
-					if parsed, parseErr := time.Parse(time.RFC3339, cur.SeenAt); parseErr == nil && now.Sub(parsed) < extensionVersionTouchInterval {
+				if cur.Version == cleanVersion {
+					if readOnly {
 						return
+					}
+					if cur.SeenAt != "" {
+						if parsed, parseErr := time.Parse(time.RFC3339, cur.SeenAt); parseErr == nil && now.Sub(parsed) < extensionVersionTouchInterval {
+							return
+						}
 					}
 				}
 			}

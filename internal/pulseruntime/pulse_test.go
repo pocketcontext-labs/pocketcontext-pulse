@@ -284,8 +284,8 @@ func TestValidateIngestTokenThrottlesLastUsedAtWrites(t *testing.T) {
 		t.Fatalf("expected initial validation to populate last_used_at, got ok=%v meta=%+v", ok, got1)
 	}
 
-	// Set last_used_at to 1 minute ago (within 5-minute throttle window) and verify no write occurs.
-	recent := time.Now().UTC().Add(-1 * time.Minute).Format(time.RFC3339)
+	// Set last_used_at to 30 minutes ago (within 1-hour throttle window) and verify no write occurs.
+	recent := time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339)
 	rec, err := app.FindRecordById("ingest_tokens", meta.ID)
 	if err != nil {
 		t.Fatalf("FindRecordById: %v", err)
@@ -303,13 +303,23 @@ func TestValidateIngestTokenThrottlesLastUsedAtWrites(t *testing.T) {
 		t.Fatalf("expected last_used_at to stay %q within throttle window, got %q", recent, got2.LastUsedAt)
 	}
 
-	// Set last_used_at to 10 minutes ago (past throttle window) and verify it refreshes.
-	stale := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
+	// Set last_used_at to 65 minutes ago (past 1-hour throttle window).
+	stale := time.Now().UTC().Add(-65 * time.Minute).Format(time.RFC3339)
 	rec.Set("last_used_at", stale)
 	if err := app.Save(rec); err != nil {
 		t.Fatalf("Save stale last_used_at: %v", err)
 	}
 
+	// Read-only validation must NOT update last_used_at even when stale.
+	gotRO, ok := ValidateIngestTokenReadOnly(app, plain)
+	if !ok || gotRO == nil {
+		t.Fatalf("expected read-only validation to succeed")
+	}
+	if gotRO.LastUsedAt != stale {
+		t.Fatalf("expected read-only validation to leave stale last_used_at %q untouched, got %q", stale, gotRO.LastUsedAt)
+	}
+
+	// Write validation past the 1-hour throttle window refreshes last_used_at.
 	got3, ok := ValidateIngestToken(app, plain)
 	if !ok || got3 == nil {
 		t.Fatalf("expected third validation to succeed")
