@@ -1,6 +1,6 @@
 import type { AutopilotConfig, AutopilotState, EnrichmentKind } from "./autopilot";
 import type { LastTrackedPost, PulseConfig, PulseDiagnostics, PulseStats } from "./background";
-import { derivePopupControls, safeRuntimeMessage } from "./kit";
+import { derivePopupControls, normalizeBackendUrl, openBackendTab, safeRuntimeMessage } from "./kit";
 
 function sendRuntime<TResp = Record<string, unknown> | null>(
   message: unknown,
@@ -11,6 +11,7 @@ function sendRuntime<TResp = Record<string, unknown> | null>(
 
 const enabledToggle = document.getElementById("enabledToggle") as HTMLInputElement;
 const enabledLabel = document.getElementById("enabledLabel") as HTMLSpanElement;
+const openPulseBtn = document.getElementById("openPulseBtn") as HTMLButtonElement;
 const queueCount = document.getElementById("queueCount") as HTMLDivElement;
 const capturedCount = document.getElementById("capturedCount") as HTMLDivElement;
 const upsertedCount = document.getElementById("upsertedCount") as HTMLDivElement;
@@ -67,6 +68,7 @@ const kindCounts: Record<EnrichmentKind, HTMLSpanElement> = {
 
 let latestDiag: PulseDiagnostics | null = null;
 let latestApConfig: AutopilotConfig | null = null;
+let latestServerUrl = "";
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pcPollTimer: ReturnType<typeof setInterval> | null = null;
 let syncPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -171,8 +173,14 @@ function renderState(res: {
   autopilotState?: AutopilotState;
   lastTrackedPost?: LastTrackedPost | null;
 }) {
+  latestServerUrl = res.config.serverUrl || "";
   enabledToggle.checked = res.config.enabled;
   enabledLabel.textContent = res.config.enabled ? "Active" : "Paused";
+  const normalizedBackendUrl = normalizeBackendUrl(latestServerUrl);
+  openPulseBtn.disabled = !normalizedBackendUrl;
+  openPulseBtn.title = normalizedBackendUrl
+    ? `Open ${normalizedBackendUrl}`
+    : "Configure Pulse Server URL in Settings first";
   if (document.activeElement !== serverUrl) {
     serverUrl.value = res.config.serverUrl || "";
   }
@@ -250,6 +258,15 @@ enabledToggle.addEventListener("change", async () => {
     config: { enabled: enabledToggle.checked },
   });
   await refresh();
+});
+
+openPulseBtn.addEventListener("click", (e) => {
+  void (async () => {
+    const res = await openBackendTab(latestServerUrl, {
+      forceNewTab: e.metaKey || e.ctrlKey || e.shiftKey,
+    });
+    if (!res.ok) setSettingsOpen(true);
+  })();
 });
 
 settingsToggleBtn.addEventListener("click", () => {

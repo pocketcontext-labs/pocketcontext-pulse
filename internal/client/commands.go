@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -374,6 +375,13 @@ parsed:
 		return loginCode(p, a, pretty)
 	case "skill":
 		return installSkills(p.DB, p.URL(), a.flags["agent"], a.flags["dir"], pretty)
+	case "mcp":
+		if err := a.need(0, "mcp"); err != nil {
+			return err
+		}
+		return runMCPStdio(func(context.Context) (*Client, error) {
+			return New(p)
+		})
 	}
 	c, err := New(p)
 	if err != nil {
@@ -444,6 +452,13 @@ func runRemote(base, command string, a *args, pretty bool) error {
 		return nil
 	case "skill":
 		return installSkills("", base, a.flags["agent"], a.flags["dir"], pretty)
+	case "mcp":
+		if err := a.need(0, "mcp --url URL"); err != nil {
+			return err
+		}
+		return runMCPStdio(func(context.Context) (*Client, error) {
+			return NewRemote(base)
+		})
 	}
 	c, err := NewRemote(base)
 	if err != nil {

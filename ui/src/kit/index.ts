@@ -8,3 +8,6 @@ export * from "./retryFetch";
 export * from "./helpSystem";
 export * from "./search";
 export * from "./extensionSetup";
+export * from "./stockTheme";
+export * from "./mirrorApiContract";
+export * from "./promptTemplates";

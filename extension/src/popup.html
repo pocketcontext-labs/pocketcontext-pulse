@@ -53,10 +53,10 @@
       .brand { display: flex; align-items: center; gap: 8px; }
       .brand-title { font-weight: 600; font-size: 12.5px; color: var(--pc-text); line-height: 1.15; letter-spacing: -0.01em; }
       .brand-sub { font-size: 9.5px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pc-accent); line-height: 1.25; }
-      .header-right { display: flex; align-items: center; gap: 8px; }
+      .header-right { display: flex; align-items: center; gap: 5px; }
       .toggle {
-        display: inline-flex; align-items: center; gap: 5px;
-        cursor: pointer; font-size: 11.5px; font-weight: 500; color: var(--pc-text-muted);
+        display: inline-flex; align-items: center; gap: 4px;
+        cursor: pointer; font-size: 11px; font-weight: 500; color: var(--pc-text-muted);
       }
       .toggle input { accent-color: var(--pc-accent); margin: 0; }
       .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -89,9 +89,14 @@
       .btn-mini {
         flex: 0 0 auto; padding: 3px 7px; font-size: 10.5px; font-weight: 500; border-radius: 6px;
         background: var(--pc-surface); color: var(--pc-text); border: 1px solid var(--pc-border-strong); cursor: pointer;
+        text-decoration: none; display: inline-flex; align-items: center; gap: 3px; line-height: 1.3;
       }
       .btn-mini:hover { background: var(--pc-surface-subtle); }
       .btn-mini.active { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
+      .btn-mini-accent {
+        background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; font-weight: 600;
+      }
+      .btn-mini-accent:hover { background: var(--pc-accent); color: var(--pc-accent-text); }
       .status { font-size: 11px; border-radius: 7px; padding: 6px 9px; line-height: 1.3; border: 1px solid var(--pc-border); }
       .status.ok { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
       .status.err { background: var(--pc-danger-soft); color: var(--pc-danger); border-color: transparent; }
@@ -148,7 +153,8 @@
             <input id="enabledToggle" type="checkbox" />
             <span id="enabledLabel">Active</span>
           </label>
-          <button id="settingsToggleBtn" class="btn-mini" title="Server URL & Token settings">Settings</button>
+          <button id="openPulseBtn" class="btn-mini btn-mini-accent" type="button" title="Open PocketContext Pulse" disabled>Open Pulse ↗</button>
+          <button id="settingsToggleBtn" class="btn-mini" type="button" title="Server URL & Token settings">Settings</button>
         </div>
       </div>
 

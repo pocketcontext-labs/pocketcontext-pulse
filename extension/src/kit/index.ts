@@ -8,3 +8,7 @@ export * from "./domSanitize";
 export * from "./devHotReload";
 export * from "./popupContract";
 export * from "./extensionMeta";
+export * from "./spaDwellCapture";
+export * from "./tabCaptureState";
+export * from "./pageBridge";
+export * from "./backendLauncher";

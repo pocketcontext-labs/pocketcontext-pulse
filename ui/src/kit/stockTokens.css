@@ -1,0 +1,86 @@
+/* SYNCED FROM pocketcontext-mirror-kit — DO NOT EDIT DIRECTLY.
+ * Re-sync with: node ../pocketcontext-mirror-kit/packages/parity-oracle/src/cli.mjs sync-kit --dir <repo> */
+
+/* Canonical PocketContext Stock Apps theme tokens, Tailwind v4 prose list
+ * restoration, and compact single-line tip bar primitives. */
+
+:root {
+  color-scheme: light;
+  --pc-bg: #f8f9fa;
+  --pc-surface: #ffffff;
+  --pc-surface-subtle: #f1f3f5;
+  --pc-border: #e2e6ea;
+  --pc-border-strong: #cbd2d9;
+  --pc-text: #182026;
+  --pc-text-muted: #5c6b77;
+  --pc-accent: #275d45;
+  --pc-accent-hover: #1f4c38;
+  --pc-accent-text: #ffffff;
+  --pc-accent-soft: #e9f2ee;
+  --pc-success: #15803d;
+  --pc-success-soft: #ecfdf5;
+  --pc-danger: #b42318;
+  --pc-danger-soft: #fef3f2;
+  --pc-warn: #9a5b13;
+  --pc-warn-soft: #fef6e7;
+  --pc-info: #1d4ed8;
+  --pc-info-soft: #eff6ff;
+  --pc-radius: 10px;
+}
+
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --pc-bg: #111518;
+  --pc-surface: #181d21;
+  --pc-surface-subtle: #20272d;
+  --pc-border: #2c353d;
+  --pc-border-strong: #3d4954;
+  --pc-text: #eef2f5;
+  --pc-text-muted: #98a6b3;
+  --pc-accent: #4c9a76;
+  --pc-accent-hover: #5db089;
+  --pc-accent-text: #0c1712;
+  --pc-accent-soft: #1a2d24;
+  --pc-success: #4ade80;
+  --pc-success-soft: #132a1d;
+  --pc-danger: #f97066;
+  --pc-danger-soft: #2e1717;
+  --pc-warn: #f5b963;
+  --pc-warn-soft: #2b2113;
+  --pc-info: #7bb2ff;
+  --pc-info-soft: #172438;
+}
+
+/* Restore list markers stripped by Tailwind v4 Preflight inside prose,
+ * markdown summaries, onboarding cards, and contextual guides. */
+.pc-prose ol,
+[data-prose] ol {
+  list-style-type: decimal;
+  padding-left: 1.35rem;
+}
+
+.pc-prose ul,
+[data-prose] ul {
+  list-style-type: disc;
+  padding-left: 1.35rem;
+}
+
+.pc-prose li,
+[data-prose] li {
+  display: list-item;
+}
+
+/* Compact single-line dismissible contextual tip bar (~40px vs 150px cards). */
+.pc-tip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: var(--pc-radius, 10px);
+  border: 1px solid var(--pc-border);
+  background: var(--pc-surface-subtle);
+  color: var(--pc-text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
